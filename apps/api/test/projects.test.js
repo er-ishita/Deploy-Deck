@@ -2,6 +2,7 @@ const { randomUUID, randomBytes, createDecipheriv } = require('node:crypto');
 const request = require('supertest');
 const { createApp } = require('../dist/app');
 const { Database } = require('../dist/database');
+const { approved } = require('../dist/runner');
 
 const accounts = [];
 let app, db, owner, outsider, base, project, environment;
@@ -102,4 +103,45 @@ test('encrypts and replaces values, returns keys only and removes variables and 
   const logs = await db.auditLog.findMany({ where: { organizationId: owner.workspace } });
   expect(logs.some(log => log.action.startsWith('variable.saved:'))).toBe(true);
   expect(JSON.stringify(logs)).not.toContain(value);
+});
+
+test('pins a deployment, isolates its snapshot, blocks duplicates and cancels queued work', async () => {
+  const path = `${environment}/deployments`;
+  const repo = { owner: 'octocat', name: 'Hello-World', branch: 'feature/demo' };
+  const sha = 'ab'.repeat(20);
+  const fixture = { source: 'octocat/Hello-World', commitSha: sha, runtime: 'node' };
+  process.env.APPROVED_SOURCES = `${fixture.source}@${sha}:static`;
+  expect(approved(fixture)).toBe(false);
+  expect(approved({ ...fixture, runtime: 'static' })).toBe(true);
+  expect(approved({ ...fixture, runtime: 'static', commitSha: 'cd'.repeat(20) })).toBe(false);
+  await send('post', path, { runtime: 'shell' }).expect(400);
+  await send('post', path, { runtime: 'node' }).expect(409);
+  await send('post', path, { runtime: 'node' }, outsider).expect(404);
+  const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async url => Response.json(
+    url.includes('/branches/') ? { name: repo.branch, commit: { sha } } : [{ name: repo.branch }],
+  ));
+  try {
+    await send('put', `${project}/repository`, repo).expect(200);
+    const key = 'DEMO_TOKEN';
+    const value = randomUUID();
+    await send('put', `${environment}/variables`, { key, value }).expect(200);
+    const { body } = await send('post', path, { runtime: 'node' }).expect(202);
+    expect(body).toMatchObject({ status: 'QUEUED', commitSha: sha });
+    expect(fetchMock.mock.calls[1][0]).toContain('feature%2Fdemo');
+    await send('post', path, { runtime: 'node' }).expect(409);
+    await send('delete', environment).expect(409);
+    await send('delete', project).expect(409);
+    await send('delete', `${environment}/variables/${key}`).expect(204);
+    const filter = { where: { deploymentId: body.id } };
+    expect(await db.deploymentSecret.count(filter)).toBe(1);
+    const history = await owner.client.get(path).expect(200);
+    expect(history.body[0]).toMatchObject(fixture);
+    expect(history.body[0]).not.toHaveProperty('secrets');
+    expect(history.text).not.toContain(value);
+    await outsider.client.get(path).expect(404);
+    await send('post', `${path}/${body.id}/stop`, {}, outsider).expect(404);
+    await send('post', `${path}/${body.id}/stop`, {}).expect(202);
+    expect(await db.deploymentSecret.count(filter)).toBe(0);
+    expect((await owner.client.get(path)).body[0].status).toBe('STOPPED');
+  } finally { fetchMock.mockRestore(); }
 });

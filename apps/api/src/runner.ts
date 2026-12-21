@@ -1,0 +1,116 @@
+import { Deployment, DeploymentSecret } from '@prisma/client';
+import { execFile } from 'node:child_process';
+import { createDecipheriv } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+
+const execute = promisify(execFile);
+export type Release = Deployment & { secrets: DeploymentSecret[] };
+export class RunnerError extends Error {}
+
+export function approved(release: Deployment) {
+  const { source, commitSha, runtime } = release;
+  const sources = (process.env.APPROVED_SOURCES ?? '').split(',').map(item => item.trim().toLowerCase());
+  return /^[\w-]+\/[\w.-]+$/.test(source) && /^[a-f0-9]{40}$/.test(commitSha) &&
+    ['node', 'static'].includes(runtime) && sources.includes(`${source}@${commitSha}:${runtime}`.toLowerCase());
+}
+
+function variables(release: Release) {
+  return release.secrets.map(({ key, ciphertext }) => {
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(key) || /^(PORT$|PATH$|NODE_OPTIONS$|NODE_PATH$|LD_)/i.test(key)) {
+      throw new RunnerError('Invalid or reserved runtime variable name.');
+    }
+    const bytes = Buffer.from(ciphertext);
+    const secret = Buffer.from(process.env.VARIABLE_KEY ?? '', 'hex');
+    const cipher = createDecipheriv('aes-256-gcm', secret, bytes.subarray(0, 12));
+    cipher.setAuthTag(bytes.subarray(12, 28));
+    cipher.setAAD(Buffer.from(`${release.environmentId}:${key}`));
+    const value = Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString('utf8');
+    if (/[\r\n\0]/.test(value)) throw new RunnerError('Only single-line values are supported.');
+    return { key, value };
+  });
+}
+
+function docker(args: string[], timeout = 20000) {
+  return execute('docker', args, { windowsHide: true, timeout, maxBuffer: 1024 * 1024 });
+}
+
+function name(id: string) {
+  if (!/^[a-f0-9-]{36}$/.test(id)) throw new RunnerError('Invalid deployment ID.');
+  return `deploydeck-${id}`;
+}
+
+export async function build(release: Release) {
+  if (!approved(release)) throw new RunnerError('Source not approved. Ask the operator to review this commit and runtime.');
+  const folder = await mkdtemp(join(tmpdir(), 'deploydeck-build-'));
+  try {
+    const git = (args: string[]) => execute('git', args, {
+      cwd: folder, windowsHide: true, timeout: 60000, maxBuffer: 2 * 1024 * 1024,
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_TERMINAL_PROMPT: '0',
+        GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(folder, 'empty-config'), GIT_ALLOW_PROTOCOL: 'https' },
+    });
+    const url = `https://github.com/${release.source}.git`;
+    await git(['-c', 'http.followRedirects=false', 'clone', '--bare', '--no-tags', '--depth=1',
+      '--filter=blob:none', `--branch=${release.branch}`, '--', url, 'repo']);
+    const head = await git(['--git-dir=repo', 'rev-parse', 'HEAD']);
+    if (head.stdout.trim() !== release.commitSha) throw new RunnerError('Branch moved. Queue a new deployment.');
+    const node = release.runtime === 'node';
+    const entry = node ? 'server.js' : 'index.html';
+    const file = await git(['--git-dir=repo', 'show', `HEAD:${entry}`]).catch(() => {
+      throw new RunnerError(`Cannot read root ${entry} (2 MiB limit).`);
+    });
+    const context = join(folder, 'context');
+    await mkdir(context);
+    await writeFile(join(context, entry), file.stdout);
+    const base = node ? 'node:24-alpine' : 'busybox:1.37';
+    const command = node ? ['node', 'server.js'] : ['httpd', '-f', '-v', '-p', '8080'];
+    await writeFile(join(context, 'Dockerfile'), [
+      `FROM ${base}`, 'WORKDIR /app', `COPY ${entry} .`, 'USER 65532:65532', `CMD ${JSON.stringify(command)}`, '',
+    ].join('\n'));
+    const image = name(release.id);
+    const result = await docker(['build', '--network=none', '--progress=plain', '-t', image, context], 180000);
+    const digest = await docker(['image', 'inspect', '--format={{.Id}}', image]);
+    return { digest: digest.stdout.trim(), log: `${result.stdout}${result.stderr}`.slice(-8192) };
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}
+
+export async function start(release: Release, digest: string) {
+  const image = name(release.id);
+  const folder = await mkdtemp(join(tmpdir(), 'deploydeck-run-'));
+  try {
+    const file = join(folder, 'runtime.env');
+    await writeFile(file, variables(release).map(({ key, value }) => `${key}=${value}`).join('\n'), { mode: 0o600 });
+    await docker(['run', '-d', '--name', image, '--label', `deploydeck.id=${release.id}`,
+      '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--user=65532:65532',
+      '--cpus=0.5', '--memory=256m', '--memory-swap=256m', '--pids-limit=64', '--tmpfs=/tmp:rw,noexec,nosuid,size=16m',
+      '--log-driver=local', '--log-opt=max-size=1m', '--log-opt=max-file=2', '--env-file', file,
+      '--env=PORT=8080', '-p', '127.0.0.1::8080', digest]);
+    const mapping = await docker(['port', image, '8080/tcp']);
+    const port = Number(mapping.stdout.trim().match(/^127\.0\.0\.1:(\d+)$/)?.[1]);
+    if (!port) throw new RunnerError('No loopback port assigned.');
+    return port;
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}
+
+export async function inspect(release: Release) {
+  const image = name(release.id);
+  const state = await docker(['ps', '-a', '--filter', `label=deploydeck.id=${release.id}`, '--format={{.Names}} {{.State}}']);
+  if (!state.stdout.startsWith(`${image} `)) return { running: false, log: release.runtimeLog };
+  const logs = await docker(['logs', '--tail=80', image]).catch(() => null);
+  let log = logs ? `${logs.stdout}${logs.stderr}` : 'Log output exceeded the capture limit.';
+  for (const { value } of variables(release)) log = log.replaceAll(value, '[redacted]');
+  return { running: state.stdout.trim() === `${image} running`, log: log.slice(-8192) };
+}
+
+export async function cleanup(id: string) {
+  const image = name(id);
+  const containers = await docker(['ps', '-aq', '--filter', `label=deploydeck.id=${id}`]);
+  if (containers.stdout.trim()) await docker(['rm', '-f', image]);
+  await docker(['image', 'rm', image]).catch(() => undefined);
+}

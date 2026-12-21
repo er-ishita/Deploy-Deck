@@ -20,7 +20,7 @@ class VariableInput {
   @Length(1, 16384) @Matches(/^[^\0]+$/) value!: string;
 }
 
-type ScopedRequest = AuthRequest & { params: { workspaceId: string; projectId: string; environmentId: string; key: string } };
+export type ScopedRequest = AuthRequest & { params: { workspaceId: string; projectId: string; environmentId: string; key: string } };
 
 @Injectable()
 export class ProjectGuard implements CanActivate {
@@ -36,7 +36,7 @@ export class ProjectGuard implements CanActivate {
       userId_organizationId: { userId: request.userId, organizationId: workspaceId },
     } });
     if (!membership) throw new NotFoundException();
-    if (membership.role === 'VIEWER' || (request.method === 'DELETE' && membership.role !== 'OWNER')) {
+    if ((request.method !== 'GET' && membership.role === 'VIEWER') || (request.method === 'DELETE' && membership.role !== 'OWNER')) {
       throw new ForbiddenException();
     }
     if (projectId) {
@@ -59,6 +59,14 @@ export class ProjectController {
     const { workspaceId, projectId } = request.params;
     try {
       return await this.db.$transaction(async db => {
+        if (action === 'project.deleted' || action === 'environment.deleted') {
+          const environmentId = request.params.environmentId;
+          await db.$queryRaw`SELECT id FROM "Environment" WHERE "projectId" = ${projectId}::uuid FOR UPDATE`;
+          const active = await db.deployment.findFirst({ where: {
+            environment: { projectId, id: environmentId }, status: { notIn: ['STOPPED', 'FAILED'] },
+          } });
+          if (active) throw new ConflictException('Stop active deployments before deleting.');
+        }
         const result = await operation(db);
         await db.auditLog.create({ data: {
           actorId: request.userId, organizationId: workspaceId,

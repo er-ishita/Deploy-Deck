@@ -9,6 +9,7 @@ import { AuthController, SessionGuard, WorkspaceController } from './auth';
 import { Database } from './database';
 import { ProjectController, ProjectGuard } from './projects';
 import { GitHub } from './github';
+import { DeploymentController } from './deployments';
 
 @Controller()
 class HealthController {
@@ -23,7 +24,7 @@ class HealthController {
 
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60000, limit: 20 }])],
-  controllers: [AuthController, WorkspaceController, ProjectController, HealthController],
+  controllers: [AuthController, WorkspaceController, ProjectController, DeploymentController, HealthController],
   providers: [Database, SessionGuard, ProjectGuard, GitHub, { provide: APP_GUARD, useClass: ThrottlerGuard }],
 })
 class AppModule {}

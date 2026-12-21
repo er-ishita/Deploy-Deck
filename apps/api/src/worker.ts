@@ -1,0 +1,110 @@
+import { PrismaClient } from '@prisma/client';
+import { Queue, Worker } from 'bullmq';
+import { setTimeout as delay } from 'node:timers/promises';
+import { approved, build, cleanup, inspect, Release, RunnerError, start } from './runner';
+
+const db = new PrismaClient();
+const connection = { host: '127.0.0.1', port: 56379 };
+const queue = new Queue('deploydeck', { connection });
+let stopping = false;
+
+async function finish(id: string, status: 'FAILED' | 'STOPPED', message: string, runtimeLog = '') {
+  await db.deployment.update({ where: { id }, data: {
+    status, port: null, stopRequested: false, secrets: { deleteMany: {} },
+    ...(status === 'FAILED' ? { buildLog: message } : {}), runtimeLog,
+  } });
+}
+
+async function deploy(id: string) {
+  const claim = await db.deployment.updateMany({ where: { id, status: 'QUEUED', stopRequested: false },
+    data: { status: 'BUILDING', buildLog: 'Checking approval and cloning the pinned revision.' } });
+  if (!claim.count) {
+    const previous = await db.deployment.findUnique({ where: { id } });
+    if (previous && ['BUILDING', 'STARTING'].includes(previous.status)) {
+      await cleanup(id);
+      await finish(id, 'FAILED', 'Worker interrupted. Queue a new deployment.');
+    }
+    return;
+  }
+  const release = await db.deployment.findUniqueOrThrow({ where: { id }, include: { secrets: true } });
+  await db.build.create({ data: { deploymentId: id } });
+  let phase = 'Clone or image build';
+  try {
+    const image = await build(release);
+    await db.deployment.update({ where: { id }, data: {
+      status: 'STARTING', buildLog: image.log,
+      build: { update: { succeeded: true, imageDigest: image.digest, finishedAt: new Date() } },
+    } });
+    phase = 'Container startup';
+    const port = await start(release, image.digest);
+    const state = await inspect(release);
+    if (!state.running) {
+      await cleanup(id);
+      await finish(id, 'FAILED', 'Container exited during startup.', state.log);
+      return;
+    }
+    await db.deployment.update({ where: { id }, data: { status: 'RUNNING', port, runtimeLog: state.log } });
+  } catch (error) {
+    const message = error instanceof RunnerError ? error.message : `${phase} failed. Check Git, Docker and runner configuration.`;
+    await db.build.updateMany({ where: { deploymentId: id, finishedAt: null }, data: { succeeded: false, finishedAt: new Date() } });
+    if (approved(release)) await cleanup(id);
+    await finish(id, 'FAILED', message);
+  }
+}
+
+async function monitor(release: Release) {
+  if (release.stopRequested) {
+    await cleanup(release.id);
+    await finish(release.id, 'STOPPED', '', release.runtimeLog);
+    return;
+  }
+  const state = await inspect(release);
+  if (!state.running) {
+    await cleanup(release.id);
+    await finish(release.id, 'FAILED', 'Container exited.', state.log);
+  } else if (state.log !== release.runtimeLog) {
+    await db.deployment.update({ where: { id: release.id }, data: { runtimeLog: state.log } });
+  }
+}
+
+const worker = new Worker('deploydeck', job => deploy(job.id!), { connection, concurrency: 1, autorun: false });
+let lastError = 0;
+function report(error: Error) {
+  if (Date.now() - lastError < 10000) return;
+  lastError = Date.now();
+  console.error('Queue error:', error.message);
+}
+worker.on('error', report);
+queue.on('error', report);
+worker.on('failed', job => console.error('Deployment job interrupted:', job?.id));
+
+async function reconcile() {
+  const pending = await db.deployment.findMany({
+    where: { status: { in: ['QUEUED', 'BUILDING', 'STARTING'] } },
+    select: { id: true }, orderBy: { createdAt: 'asc' }, take: 50,
+  });
+  for (const { id } of pending) {
+    await queue.add('deploy', {}, { jobId: id, removeOnComplete: true, removeOnFail: true });
+  }
+  const running = await db.deployment.findMany({ where: { status: 'RUNNING' }, include: { secrets: true } });
+  for (const release of running) {
+    await monitor(release).catch(() => console.error('Could not inspect deployment:', release.id));
+  }
+}
+
+async function main() {
+  await queue.waitUntilReady();
+  void worker.run().catch(report);
+  console.log('Deployment worker listening on deploydeck.');
+  while (!stopping) {
+    await reconcile().catch(() => console.error('Reconciliation failed. Check PostgreSQL and Redis.'));
+    await delay(4000);
+  }
+  await worker.close();
+  await queue.close();
+  await db.$disconnect();
+}
+
+process.once('SIGINT', () => { stopping = true; });
+process.once('SIGTERM', () => { stopping = true; });
+void main();
