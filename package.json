@@ -1,0 +1,24 @@
+{
+  "name": "deploydeck",
+  "private": true,
+  "workspaces": [
+    "apps/*"
+  ],
+  "dependencies": {
+    "@prisma/client": "^6.19.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "concurrently": "^9.2.5",
+    "prisma": "^6.19.2",
+    "typescript": "^5.9.3"
+  },
+  "scripts": {
+    "dev": "concurrently -k npm:dev:api npm:dev:web",
+    "dev:api": "npm run dev -w api",
+    "dev:web": "npm run dev -w web",
+    "build": "npm run build --workspaces",
+    "db:deploy": "prisma migrate deploy",
+    "test": "npm test -w api"
+  }
+}

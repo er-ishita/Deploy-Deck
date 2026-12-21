@@ -1,0 +1,147 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  OWNER
+  DEVELOPER
+  VIEWER
+}
+
+enum DeploymentStatus {
+  QUEUED
+  BUILDING
+  STARTING
+  RUNNING
+  FAILED
+  STOPPED
+}
+
+model User {
+  id           String       @id @default(uuid()) @db.Uuid
+  email        String       @unique
+  passwordHash String
+  createdAt    DateTime     @default(now())
+  sessions     Session[]
+  memberships  Membership[]
+  actions      AuditLog[]
+}
+
+model Session {
+  digest    String   @id
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Organization {
+  id          String       @id @default(uuid()) @db.Uuid
+  name        String
+  createdAt   DateTime     @default(now())
+  memberships Membership[]
+  projects    Project[]
+  events      AuditLog[]
+}
+
+model Membership {
+  userId         String       @db.Uuid
+  organizationId String       @db.Uuid
+  role           Role
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@id([userId, organizationId])
+  @@index([organizationId])
+}
+
+model AuditLog {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  actorId        String?      @db.Uuid
+  actor          User?        @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  action         String
+  createdAt      DateTime     @default(now())
+
+  @@index([organizationId, createdAt])
+  @@index([actorId])
+}
+
+model Project {
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String        @db.Uuid
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name           String
+  createdAt      DateTime      @default(now())
+  repository     Repository?
+  environments   Environment[]
+
+  @@unique([organizationId, name])
+}
+
+model Repository {
+  projectId String  @id @db.Uuid
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  owner     String
+  name      String
+  branch    String
+}
+
+model Environment {
+  id          String                @id @default(uuid()) @db.Uuid
+  projectId   String                @db.Uuid
+  project     Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  name        String
+  variables   EnvironmentVariable[]
+  deployments Deployment[]
+  domains     Domain[]
+
+  @@unique([projectId, name])
+}
+
+model EnvironmentVariable {
+  environmentId String      @db.Uuid
+  environment   Environment @relation(fields: [environmentId], references: [id], onDelete: Cascade)
+  key           String
+  ciphertext    Bytes
+
+  @@id([environmentId, key])
+}
+
+model Deployment {
+  id            String           @id @default(uuid()) @db.Uuid
+  environmentId String           @db.Uuid
+  environment   Environment      @relation(fields: [environmentId], references: [id], onDelete: Cascade)
+  commitSha     String
+  status        DeploymentStatus @default(QUEUED)
+  createdAt     DateTime         @default(now())
+  build         Build?
+
+  @@index([environmentId, createdAt])
+}
+
+model Build {
+  deploymentId String     @id @db.Uuid
+  deployment   Deployment @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+  imageDigest  String?
+  logPath      String?
+  startedAt    DateTime   @default(now())
+  finishedAt   DateTime?
+  succeeded    Boolean?
+}
+
+model Domain {
+  hostname      String      @id
+  environmentId String      @db.Uuid
+  environment   Environment @relation(fields: [environmentId], references: [id], onDelete: Cascade)
+
+  @@index([environmentId])
+}
