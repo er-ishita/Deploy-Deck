@@ -24,7 +24,7 @@ function derive(password: string, salt: string) {
 const cookie = 'deploydeck_session';
 const lifetime = 7 * 24 * 60 * 60 * 1000;
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
-type AuthRequest = Request & { userId: string };
+export type AuthRequest = Request & { userId: string };
 
 @Injectable()
 export class SessionGuard implements CanActivate {
@@ -118,7 +118,12 @@ export class WorkspaceController {
   async projects(@Param('id', ParseUUIDPipe) id: string, @Req() request: AuthRequest) {
     const workspace = await this.db.organization.findFirst({
       where: { id, memberships: { some: { userId: request.userId } } },
-      select: { projects: { select: { id: true, name: true }, orderBy: { name: 'asc' } } },
+      select: { projects: { select: {
+        id: true, name: true, repository: true,
+        environments: { orderBy: { name: 'asc' }, select: {
+          id: true, name: true, variables: { select: { key: true }, orderBy: { key: 'asc' } },
+        } },
+      }, orderBy: { name: 'asc' } } },
     });
     if (!workspace) throw new NotFoundException();
     return workspace.projects;

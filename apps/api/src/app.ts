@@ -7,6 +7,8 @@ import type { Request, Response, NextFunction } from 'express';
 import helmet from 'helmet';
 import { AuthController, SessionGuard, WorkspaceController } from './auth';
 import { Database } from './database';
+import { ProjectController, ProjectGuard } from './projects';
+import { GitHub } from './github';
 
 @Controller()
 class HealthController {
@@ -21,8 +23,8 @@ class HealthController {
 
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60000, limit: 20 }])],
-  controllers: [AuthController, WorkspaceController, HealthController],
-  providers: [Database, SessionGuard, { provide: APP_GUARD, useClass: ThrottlerGuard }],
+  controllers: [AuthController, WorkspaceController, ProjectController, HealthController],
+  providers: [Database, SessionGuard, ProjectGuard, GitHub, { provide: APP_GUARD, useClass: ThrottlerGuard }],
 })
 class AppModule {}
 
@@ -39,6 +41,6 @@ export async function createApp() {
     }
     next();
   });
-  app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
+  app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }));
   return app;
 }
