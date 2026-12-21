@@ -34,7 +34,37 @@ footer button { display: inline; }
 [role=alert] { margin: 18px 0 0; color: #b23125; }
 header { justify-content: space-between; padding: 20px 6vw; border-bottom: 1px solid #dde6e3; }
 .console section { margin: 64px auto; width: min(88%, 1080px); overflow-wrap: anywhere; }
-.console h2 { margin-top: 48px; font-size: 19px; }
+.console h2 { margin: 0; font-size: 22px; }
+.console [role=alert] { position: sticky; top: 0; z-index: 1; padding: 12px 6vw; background: #fff1ed; }
+.projects { min-width: 0; margin: 36px 0; padding: 0; border: 0; }
+.projects form { width: 100%; }
+.projects input, .projects select { width: 100%; border: 1px solid #cbd6d3; border-radius: 8px; padding: 11px; background: white; color: inherit; font: inherit; }
+.projects input:focus, .projects select:focus { outline: 2px solid #007658; }
+.projects .solid { background: #006d53; color: white; padding: 11px 16px; border-radius: 8px; font-size: 14px; }
+.projects .solid:hover { background: #004c3b; }
+.row, .panels, .panel h3, .project { display: flex; gap: 14px; align-items: center; }
+.row { margin: 18px 0; flex-wrap: wrap; }
+.row input { min-width: min(160px, 100%); }
+.between { justify-content: space-between; }
+.project, .panel { border: 1px solid #d8e5e0; border-radius: 14px; padding: 24px; min-width: 0; }
+.project { width: 100%; text-align: left; margin: 12px 0; color: #142e2b; }
+.project:hover { background: #f2fbf7; border-color: #7eb4a5; }
+.project svg { flex-shrink: 0; color: #007658; }
+.project span span, .project > span:nth-child(3) { display: block; color: #60716e; font-size: 14px; font-weight: 400; }
+.project > span:nth-child(2) { flex: 1; min-width: 0; }
+.panels { display: grid; grid-template-columns: 4fr 5fr; align-items: start; gap: 24px; margin-bottom: 28px; }
+.panel h3, .panel > .row:first-child { margin: 0; }
+.panel p { font-size: 14px; margin-bottom: 16px; }
+.panel > .solid, .panel > .danger, .panel form:not(.row) .solid { margin-top: 16px; }
+.panel .variable { border-bottom: 1px solid #d8e5e0; padding-bottom: 10px; }
+.projects .danger { color: #a13327; }
+.projects button:not(.solid) { font-size: 14px; }
+@media (max-width: 800px) {
+  .panels { grid-template-columns: 1fr; }
+  .project > span:nth-child(3) { display: none; }
+  .panel, .project { padding: 16px; }
+  .console section { margin-top: 32px; }
+}
 article { text-align: center; border: 1px dashed #bbd1c9; border-radius: 14px; padding: 60px 12px; background: #f7faf9; }
 article svg { color: #007658; }
 article p, article h3 { margin: 8px 0; }

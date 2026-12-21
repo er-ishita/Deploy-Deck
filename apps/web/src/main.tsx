@@ -1,24 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ArrowRight, Box, Eye, EyeOff, Layers, LockKeyhole, LogOut, Mail, Server } from 'lucide-react';
+import { ArrowRight, Eye, EyeOff, Layers, LockKeyhole, LogOut, Mail, Server } from 'lucide-react';
+import { Projects, type Project } from './projects';
+import { api } from './api';
 import './style.css';
 
 type Profile = { email: string; memberships: { role: string; organization: { id: string; name: string } }[] };
-type Project = { id: string; name: string };
-
-async function api(path: string, body?: object) {
-  const response = await fetch(`/api/${path}`, body ? {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  } : {});
-  if (response.status === 401 && path === 'auth/me') return null;
-  if (response.status === 204) return;
-  const result = await response.json().catch(() => null);
-  if (!response.ok || !result) {
-    throw new Error(response.status === 429 ? 'Too many requests. Try again in a minute.' :
-      result?.message?.toString() || 'Cannot reach the management API. Try again.');
-  }
-  return result;
-}
 
 function Brand() {
   return <div className="brand"><Layers size={30} strokeWidth={2.5} />DeployDeck</div>;
@@ -87,10 +74,9 @@ function App() {
       <section>
         <small>{membership?.role} / {profile.email}</small>
         <h1>{membership?.organization.name ?? 'No workspace assigned'}</h1>
-        <h2>Projects ({projects.length})</h2>
-        {projects.map(project => <article key={project.id}><Box />{project.name}</article>)}
-        {!projects.length && <article><Box size={36} /><h3>No projects yet</h3>
-          <p>Projects in this workspace will appear here.</p></article>}
+        {membership && <Projects projects={projects} role={membership.role} busy={busy}
+          base={`workspaces/${membership.organization.id}/projects`} perform={perform}
+          update={setProjects} />}
       </section>
     </main>;
   }
