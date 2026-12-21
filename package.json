@@ -16,7 +16,7 @@
   "scripts": {
     "dev": "concurrently -k npm:dev:api npm:dev:web",
     "dev:api": "npm run dev -w api",
-    "dev:web": "npm run dev -w web",
+    "dev:web": "node scripts/wait-for-api.mjs && npm run dev -w web",
     "build": "npm run build --workspaces",
     "db:deploy": "prisma migrate deploy",
     "test": "npm test -w api"
