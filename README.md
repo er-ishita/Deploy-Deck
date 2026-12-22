@@ -1,6 +1,6 @@
 # DeployDeck
 
-Self-hosted application management, currently at **Phase 2: project management**. Create projects, select a public GitHub repository and branch, and configure encrypted variables for each environment. Builds and deployments are not available yet.
+Self-hosted application management, currently at **Phase 3: deployment engine**. Create projects, connect public GitHub branches, configure environments and run approved single-file applications locally.
 
 ## Local development
 
@@ -25,10 +25,32 @@ On macOS/Linux use `cp .env.example .env` instead. Open **http://localhost:5186*
 
 The example credentials are local only. Before initializing a new volume with a different password, update both variables in `.env` and URL-encode the password in `DATABASE_URL`. Never commit `.env`. This development setup is not intended for public exposure.
 
+## Run the deployment worker
+
+For upgrades, stop the old processes, keep the existing `.env`, and run the setup commands from `npm ci` through `npm run dev`. Compose starts PostgreSQL and Redis (loopback 56379). Stop both with `docker compose down` only after stopping your deployments and worker.
+
+1. Connect a public repository, select an environment and pick a runtime. Static packages only root `index.html`; Node packages only root `server.js`, with built-in modules only. The entry file must be UTF-8 and at most 2 MiB. Node must listen on `0.0.0.0:8080`. No package installation, repository Dockerfiles, other files or build scripts are supported.
+2. Review the exact commit and runtime. Set `APPROVED_SOURCES` in `.env` to a comma-separated list of `owner/repo@<full-40-character-commit-sha>:static` or `owner/repo@<full-40-character-commit-sha>:node`. Do not include angle brackets. Empty means deny all. Approval is global to the worker, not scoped to a user. Review each new revision before adding it.
+3. In a separate terminal on the same machine, run `npm run worker` with Git and Docker available. Run only one worker. Restart it after changing approvals. The API never needs Docker access.
+4. Click **Deploy**. The API resolves the branch head and saves a queued record. The worker submits IDs to BullMQ, verifies approval, checks the clone matches the pinned SHA, and builds from a fixed template. A moved branch requires a new request. When no worker is running, requests remain queued. An unapproved attempt fails and shows the source identifier in history.
+5. Open the loopback link when running. The console polls every five seconds while active. **Running** means Docker reports a running process, not HTTP readiness. Cancel queued work or stop a running container before redeploying or deleting its environment. Stopping the worker alone does not stop containers.
+
+Node deployments snapshot encrypted environment values at submission. Only single-line values are supported. `PORT`, `PATH`, `NODE_OPTIONS`, `NODE_PATH` and names starting with `LD_` are reserved. Static deployments do not receive variables. The worker passes values at runtime, not during the build. Docker administrators and the application can read them. Exact-value masking in captured logs cannot protect transformed values; never log secrets. Snapshots are removed on stop or failure.
+
+**Trust boundary:** use a dedicated development Docker host with trusted sources and users only. The worker has privileged access to the daemon. Applications run as non-root with read-only filesystems, dropped capabilities, 0.5 CPU, 256 MiB memory and 64 PIDs. Only a random loopback port is published. Outbound networking is not isolated, and these controls are not a sandbox for hostile code. Build cache may remain on the host. No public routing, rollback or health probes yet.
+
+### Deployment API
+
+Relative to `/api/workspaces/:workspaceId/projects/:projectId/environments/:environmentId/deployments`:
+
+- `POST /` with `{ "runtime": "static" }` or `{ "runtime": "node" }` returns 202 and a pinned deployment. Only one active deployment per environment is allowed (409 otherwise).
+- `GET /` returns the latest 15 records with bounded build and runtime logs, status and local port. Viewers have read access. Runtime capture uses the last 80 lines and retains up to 8192 characters per log.
+- `POST /:id/stop` with `{}` returns 202 for cancellation or a stop request. Developers and owners can start and stop workloads.
+
 ## Verification
 
 - `npm run build` compiles the Nest API and type-checks and bundles React.
-- `npm test` runs Jest and Supertest against the configured, migrated **development** database. Tests create random accounts and remove their fixtures. Never point them at production.
+- Stop the worker before `npm test` so it cannot consume queued test fixtures. Jest and Supertest use the migrated **development** database. Tests create random accounts and remove their fixtures. Never point them at production.
 - `npx prisma migrate status` checks the database against checked-in migrations.
 - `GET /api/health` checks PostgreSQL connectivity; it does not report the health of deployed apps.
 
@@ -36,8 +58,8 @@ The example credentials are local only. Before initializing a new volume with a 
 
 - [API](apps/api/src): registration creates the user, owner membership, workspace, audit event and session in a transaction. Passwords use salted scrypt. Only a digest of the seven-day session token is stored. The HTTP-only cookie is restricted to `/api` and requires HTTPS in production mode. Logout revokes it server-side.
 - [Web](apps/web/src): same-origin login and project management for the first membership. There is no team management yet.
-- [Schema](prisma/schema.prisma): project writes and audit events commit together. Build, deployment and domain tables are reserved for later phases.
-- Next: a separate restricted runner for queued builds. The management API must never execute repositories or mount the Docker socket.
+- [Schema](prisma/schema.prisma): PostgreSQL is the source of truth for queued work, build results and deployment state. A partial unique index in the deployment migration enforces one active release per environment.
+- [Worker](apps/api/src/worker.ts): reconciles pending and running work independently of Nest. The [runner](apps/api/src/runner.ts) owns Git and Docker operations. The management API must never execute repositories or mount the Docker socket.
 
 ## Project API
 

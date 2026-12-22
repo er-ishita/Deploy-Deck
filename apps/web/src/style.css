@@ -58,6 +58,12 @@ header { justify-content: space-between; padding: 20px 6vw; border-bottom: 1px s
 .panel > .solid, .panel > .danger, .panel form:not(.row) .solid { margin-top: 16px; }
 .panel .variable { border-bottom: 1px solid #d8e5e0; padding-bottom: 10px; }
 .projects .danger { color: #a13327; }
+.releases { margin: 20px 0; padding: 0 0 20px; border-block: 1px solid #d8e5e0; }
+.releases details { margin-top: 14px; font-size: 14px; }
+.releases summary { cursor: pointer; background: #f1f7f5; border-radius: 6px; padding: 12px; }
+.releases h4 { margin: 14px 0 4px; }
+.releases a { color: #006d53; }
+.releases pre { white-space: pre-wrap; overflow: auto; max-height: 200px; padding: 14px; background: #0a302d; color: #defaf1; border-radius: 8px; }
 .projects button:not(.solid) { font-size: 14px; }
 @media (max-width: 800px) {
   .panels { grid-template-columns: 1fr; }

@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Box, ChevronRight, GitBranch, KeyRound, Plus, Trash2 } from 'lucide-react';
 import { api } from './api';
+import { Deployments } from './deployments';
 
 type Environment = { id: string; name: string; variables: { key: string }[] };
 type Repository = { owner: string; name: string; branch: string };
@@ -53,7 +54,7 @@ export function Projects({ projects, role, base, busy, perform, update }: Props)
       {renaming && <NameForm label="Save name" initial={project.name} save={name => change('PATCH', path, { name }, () => rename(false))} />}
       <div className="panels">
         <Source repository={project.repository} path={path} {...{ change, perform, canEdit, owner }} />
-        <Environments environments={project.environments} path={`${path}/environments`} {...{ change, canEdit, owner }} />
+        <Environments environments={project.environments} connected={!!project.repository} path={`${path}/environments`} {...{ change, canEdit, owner }} />
       </div>
       {owner && <button className="danger" onClick={() => {
         if (confirm(`Delete ${project.name} and all its environments and variables permanently?`)) {
@@ -100,7 +101,7 @@ function Source({ repository, path, change, perform, canEdit, owner }: Panel & {
   </div>;
 }
 
-function Environments({ environments, path, change, canEdit, owner }: Panel & { environments: Environment[] }) {
+function Environments({ environments, path, change, canEdit, owner, connected }: Panel & { environments: Environment[]; connected: boolean }) {
   const [selected, select] = useState('');
   const [adding, add] = useState(false);
   const current = environments.find(item => item.id === selected) ?? environments[0];
@@ -122,6 +123,7 @@ function Environments({ environments, path, change, canEdit, owner }: Panel & { 
       <select id="environment" value={current.id} onChange={event => select(event.target.value)}>
         {environments.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
       </select>
+      <Deployments key={`deploy-${current.id}`} path={`${target}/deployments`} canEdit={canEdit} connected={connected} />
       <p>Values are encrypted and cannot be viewed after saving.</p>
       {current.variables.map(({ key }) => <div className="row between variable" key={key}><code>{key}</code>
         {owner && <button className="danger" aria-label={`Remove ${key}`} onClick={() => {
