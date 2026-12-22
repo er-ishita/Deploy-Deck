@@ -1,4 +1,33 @@
 const { readEntry } = require('../dist/runner');
+const { detect } = require('../dist/runtimes');
+const { servicePlan, webTemplate, pythonTemplate, webProxy } = require('../dist/templates');
+
+const files = new Set(['frontend/package.json', 'frontend/package-lock.json', 'frontend/index.html', 'requirements.txt', 'backend/app.py']);
+
+test('detects the SmartAlloc layout and routes API calls to the loopback service', () => {
+  expect(detect(files)).toMatchObject({ runtime: 'fullstack', webRoot: 'frontend', apiRoot: '.' });
+  const plan = servicePlan('fullstack', files);
+  expect(plan).toMatchObject({ module: 'backend.app', healthPath: '/api/health' });
+  expect(pythonTemplate(plan)).toContain('127.0.0.1');
+  expect(webProxy(true)).toContain('proxy_pass http://127.0.0.1:8000;');
+  expect(webTemplate(plan)).toContain('RUN --network=none');
+});
+
+test('configures standalone services with custom roots and output', () => {
+  const api = servicePlan('fastapi', new Set(['services/requirements.txt', 'services/server.py']),
+    JSON.stringify({ apiRoot: 'services', module: 'server', healthPath: '/ready' }));
+  expect(pythonTemplate(api)).toContain('server:app');
+  expect(api.healthPath).toBe('/ready');
+  const web = servicePlan('vite', files, JSON.stringify({ output: 'public/build' }));
+  expect(webTemplate(web)).toContain('/source/frontend/public/build/');
+  expect(webProxy(false)).not.toContain('proxy_pass');
+  expect(() => servicePlan('vite', new Set(['package.json']))).toThrow('package-lock.json');
+});
+
+test.each([{ webRoot: '../outside' }, { output: '/tmp' }, { module: 'main:other' }, { command: 'custom' },
+  { apiRoot: 'api\nRUN echo' }, { healthPath: 'https://example.com' }, { healthPath: '/' }])('rejects invalid manifest %j', config => {
+  expect(() => servicePlan('fullstack', files, JSON.stringify(config))).toThrow('deploydeck.json');
+});
 
 test.each([[false, 'index.html'], [true, 'server.js']])('reports missing root files for node=%s', async (node, entry) => {
   const git = jest.fn().mockResolvedValue({ stdout: '' });

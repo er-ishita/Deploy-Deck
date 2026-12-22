@@ -18,6 +18,7 @@
     "typescript-eslint": "^8.77.0"
   },
   "scripts": {
+    "smoke:services": "npm run build -w api && node scripts/smoke-services.mjs",
     "lint": "eslint apps/api/src apps/web/src e2e playwright.config.ts apps/web/vite.config.ts apps/api/test scripts",
     "test:e2e": "node --env-file=.env node_modules/@playwright/test/cli.js test",
     "start:api": "node --env-file=.env apps/api/dist/main.js",

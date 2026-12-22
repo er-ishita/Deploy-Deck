@@ -11,13 +11,14 @@ import { SessionGuard } from './auth';
 import { Database } from './database';
 import { GitHub } from './github';
 import { ProjectGuard, ScopedRequest } from './projects';
+import { Runtime, runtimes } from './runtimes';
 
 class DeployInput {
-  @IsIn(['static', 'node']) runtime!: 'static' | 'node';
+  @IsIn(runtimes) runtime!: Runtime;
 }
 
 class PushInput {
-  @IsIn(['off', 'static', 'node']) runtime!: 'off' | 'static' | 'node';
+  @IsIn(['off', ...runtimes]) runtime!: 'off' | Runtime;
 }
 
 type Snapshot = { environmentId: string; source: string; branch: string; commitSha: string;
@@ -36,7 +37,7 @@ async function enqueue(database: Database, workspaceId: string, actorId: string 
       }
       const select = { key: true, ciphertext: true };
       const variables = rollbackOf ? await db.deploymentSecret.findMany({ where: { deploymentId: rollbackOf }, select })
-        : snapshot.runtime === 'node' ? await db.environmentVariable.findMany({ where: { environmentId }, select }) : [];
+        : ['node', 'fastapi', 'fullstack'].includes(snapshot.runtime) ? await db.environmentVariable.findMany({ where: { environmentId }, select }) : [];
       const record = await db.deployment.create({ data: {
         ...snapshot, secrets: { create: variables }, buildLog: 'Queued for the deployment worker.',
       }, select: { id: true, status: true, commitSha: true } });
@@ -127,6 +128,13 @@ export class DeploymentController {
       environmentId, status: 'RUNNING', id: { notIn: recent.map(item => item.id) },
     }, select });
     return [...recent, ...older];
+  }
+
+  @Get('detect')
+  async detect(@Req() request: ScopedRequest) {
+    const repo = await this.db.repository.findUnique({ where: { projectId: request.params.projectId } });
+    if (!repo) throw new ConflictException('Connect a repository first.');
+    return this.github.detect(repo);
   }
 
   @Post() @HttpCode(202)

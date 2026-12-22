@@ -10,14 +10,22 @@ type Release = {
   sampledAt: string | null; cpuPercent: number | null; memoryMiB: number | null;
 };
 
+const labels = { static: 'Static / index.html', node: 'Node.js / server.js', vite: 'React / Vite',
+  fastapi: 'Python / FastAPI', fullstack: 'Vite + FastAPI' };
+
+export function RuntimeOptions() {
+  return Object.entries(labels).map(([key, label]) => <option key={key} value={key}>{label}</option>);
+}
+
 function Resources({ live }: { live: Release }) {
+  const count = live.runtime === 'fullstack' ? 2 : 1;
   if (!live.sampledAt || live.cpuPercent === null || live.memoryMiB === null) return <p>Waiting for container metrics...</p>;
   if (Date.now() - Date.parse(live.sampledAt) > 30000) return <p>Metrics unavailable. Last sample: {new Date(live.sampledAt).toLocaleString()}</p>;
   return <div className="resources">
     <div><Cpu size={16} />CPU<strong>{live.cpuPercent.toFixed(2)}%</strong>
-      <progress aria-label="CPU usage, percent of one core" max={50} value={live.cpuPercent} />0.5 core limit</div>
+      <progress aria-label="CPU usage, percent of one core" max={50 * count} value={live.cpuPercent} />{0.5 * count} core limit</div>
     <div><MemoryStick size={16} />Memory<strong>{live.memoryMiB.toFixed(1)} MiB</strong>
-      <progress aria-label="Memory usage in MiB" max={256} value={live.memoryMiB} />256 MiB limit</div>
+      <progress aria-label="Memory usage in MiB" max={256 * count} value={live.memoryMiB} />{256 * count} MiB limit</div>
   </div>;
 }
 
@@ -46,6 +54,21 @@ function Logs({ release }: { release: Release }) {
 export function Deployments({ path, canEdit, connected }: { path: string; canEdit: boolean; connected: boolean }) {
   const [history, setHistory] = useState<Release[]>([]);
   const [runtime, setRuntime] = useState('static');
+  const [suggestion, suggest] = useState('');
+  const [detecting, setDetecting] = useState(false);
+  async function detectRuntime() {
+    setDetecting(true);
+    setError('');
+    suggest('');
+    try {
+      const result = await api(`${path}/detect`);
+      if (!result.runtime) throw new Error('No conventional app layout found. Choose a runtime and configure deploydeck.json.');
+      setRuntime(result.runtime);
+      suggest(`${result.source}@${result.commitSha}:${result.runtime}`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Cannot detect runtime.');
+    } finally { setDetecting(false); }
+  }
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   const [revision, reload] = useState(0);
@@ -118,11 +141,15 @@ export function Deployments({ path, canEdit, connected }: { path: string; canEdi
     {live && <Resources live={live} />}
     {canEdit && !candidate && connected && <>
       <label htmlFor="runtime">Runtime</label>
-      <select id="runtime" value={runtime} onChange={event => setRuntime(event.target.value)}>
-        <option value="static">Static / index.html</option><option value="node">Node.js / server.js</option>
+      <select id="runtime" disabled={pending || detecting} value={runtime} onChange={event => { setRuntime(event.target.value); suggest(''); }}>
+        <RuntimeOptions />
       </select>
-      <p>Only the root entry file is packaged. The operator must approve the exact commit and runtime.</p>
-      <button className="solid" disabled={pending || !ready} onClick={() => submit()}>{pending ? 'Queuing...' : 'Deploy'}</button>
+      <button disabled={pending || detecting} onClick={detectRuntime}>{detecting ? 'Inspecting repository...' : 'Detect runtime'}</button>
+      {suggestion && <p role="status">Suggested approval after review: <code>{suggestion}</code></p>}
+      <p>{['static', 'node'].includes(runtime) ? 'Only the root entry file is packaged.' :
+        'Configure roots, output and health path in deploydeck.json or use detected defaults.'} The operator must approve the exact commit and runtime.</p>
+      {runtime === 'fullstack' && <p>Use /api for backend requests. Only FastAPI receives environment variables.</p>}
+      <button className="solid" disabled={pending || detecting || !ready} onClick={() => submit()}>{pending ? 'Queuing...' : 'Deploy'}</button>
     </>}
     {!connected && !candidate && <p>Connect a repository to deploy.</p>}
     {error && <p role="alert">{error}</p>}

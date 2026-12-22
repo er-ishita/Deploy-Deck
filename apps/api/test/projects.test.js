@@ -190,6 +190,33 @@ test('pins a deployment, isolates its snapshot, blocks duplicates and cancels qu
   } finally { fetchMock.mockRestore(); }
 });
 
+test('detects the pinned layout within the workspace and keeps browser builds free of variables', async () => {
+  const path = `${environment}/deployments`;
+  const projectId = project.split('/').pop();
+  const repo = { owner: 'example', name: 'app', branch: 'main' };
+  await db.repository.upsert({ where: { projectId }, create: { projectId, ...repo }, update: repo });
+  const sha = 'de'.repeat(20);
+  const tree = ['frontend/index.html', 'frontend/package.json', 'requirements.txt'].map(path => ({ type: 'blob', path }));
+  const mock = jest.spyOn(global, 'fetch').mockImplementation(async url => Response.json(
+    url.includes('/git/trees/') ? { tree } : { name: 'main', commit: { sha } },
+  ));
+  try {
+    await outsider.client.get(`${path}/detect`).expect(404);
+    expect(mock).not.toHaveBeenCalled();
+    const result = await owner.client.get(`${path}/detect`).expect(200);
+    expect(result.body).toMatchObject({ runtime: 'fullstack', commitSha: sha, webRoot: 'frontend' });
+    expect(mock.mock.calls[1][0]).toContain(`/git/trees/${sha}`);
+    await send('put', `${environment}/variables`, { key: 'API_ONLY', value: 'test' }).expect(200);
+    for (const runtime of ['vite', 'fastapi']) {
+      const { body } = await send('post', path, { runtime }).expect(202);
+      const count = await db.deploymentSecret.count({ where: { deploymentId: body.id } });
+      expect(count).toBe(runtime === 'vite' ? 0 : 1);
+      await send('post', `${path}/${body.id}/stop`, {}).expect(202);
+    }
+    await send('delete', `${environment}/variables/API_ONLY`).expect(204);
+  } finally { mock.mockRestore(); }
+});
+
 test('verifies signed pushes, deduplicates retries and restores a healthy snapshot alongside a live release', async () => {
   const secret = randomUUID();
   process.env.GITHUB_WEBHOOK_SECRET = secret;
@@ -208,18 +235,20 @@ test('verifies signed pushes, deduplicates retries and restores a healthy snapsh
   await deliver(payload, randomUUID()).expect(403);
   await deliver(payload).expect(202, { queued: 0 });
   await send('put', `${path}/push`, { runtime: 'node' }, outsider).expect(404);
-  await send('put', `${path}/push`, { runtime: 'node' }).expect(200);
+  await send('put', `${path}/push`, { runtime: 'fullstack' }).expect(200);
   await deliver({ ...payload, ref: 'refs/heads/other' }).expect(202, { queued: 0 });
   await send('put', `${environment}/variables`, { key: 'VERSION', value: 'one' }).expect(200);
   await deliver(payload).expect(202, { queued: 1 });
   await deliver(payload).expect(202, { queued: 0 });
   const prior = await db.deployment.findFirstOrThrow({ where: { environmentId, status: 'QUEUED' }, include: { secrets: true } });
+  expect(prior.runtime).toBe('fullstack');
   await db.deployment.update({ where: { id: prior.id }, data: { readyAt: new Date(), status: 'STOPPED' } });
   await send('put', `${environment}/variables`, { key: 'VERSION', value: 'two' }).expect(200);
   await db.deployment.create({ data: { environmentId, status: 'RUNNING', commitSha: 'ef'.repeat(20) } });
   await send('post', `${path}/${prior.id}/rollback`, {}, outsider).expect(404);
   const { body } = await send('post', `${path}/${prior.id}/rollback`, {}).expect(202);
   expect(body.commitSha).toBe(payload.after);
+  expect((await db.deployment.findUniqueOrThrow({ where: { id: body.id } })).runtime).toBe('fullstack');
   const restored = await db.deploymentSecret.findFirstOrThrow({ where: { deploymentId: body.id, key: 'VERSION' } });
   expect(restored.ciphertext).toEqual(prior.secrets[0].ciphertext);
   await send('delete', `${project}/repository`).expect(204);

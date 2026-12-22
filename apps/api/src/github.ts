@@ -1,5 +1,6 @@
 import { BadGatewayException, BadRequestException, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { IsInt, Length, Matches, Max, Min } from 'class-validator';
+import { detect } from './runtimes';
 
 export class RepositoryInput {
   @Matches(/^[a-z\d][a-z\d-]{0,38}$/i) owner!: string;
@@ -13,6 +14,15 @@ export class BranchInput extends RepositoryInput {
 
 @Injectable()
 export class GitHub {
+  async detect(repo: { owner: string; name: string; branch: string }) {
+    const commitSha = await this.commit(repo);
+    const data = await this.read(`https://api.github.com/repos/${repo.owner}/${repo.name}/git/trees/${commitSha}?recursive=1`);
+    if (data?.truncated || !Array.isArray(data?.tree)) throw new BadGatewayException('Cannot inspect the full repository tree.');
+    const files = new Set<string>();
+    for (const item of data.tree) if (item.type === 'blob') files.add(item.path);
+    return { ...detect(files), commitSha, source: `${repo.owner}/${repo.name}` };
+  }
+
   async commit({ owner, name, branch }: { owner: string; name: string; branch: string }) {
     const url = `https://api.github.com/repos/${owner}/${name}/branches/${encodeURIComponent(branch)}`;
     const data = await this.read(url);

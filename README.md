@@ -1,6 +1,6 @@
 # DeployDeck
 
-Self-hosted application management, currently at **Phase 6: operational readiness**. Create projects, connect public GitHub branches, configure environments and run approved single-file applications locally. See the [operations guide](OPERATIONS.md) for supervised services, TLS, monitoring, backups and limitations. This is not a public multi-tenant sandbox.
+Self-hosted application management, currently at **Phase 7: multi-runtime releases**. Create projects, connect public GitHub branches, configure environments and run approved applications locally. See the [operations guide](OPERATIONS.md) for supervised services, TLS, monitoring, backups and limitations. This is not a public multi-tenant sandbox.
 
 ## Local development
 
@@ -29,13 +29,29 @@ The example credentials are local only. Before initializing a new volume with a 
 
 Before upgrading, stop Phase 3 deployments in the console and wait for cleanup. Stop the old processes, keep the existing `.env`, and run the setup commands from `npm ci` through `npm run dev`. Compose starts PostgreSQL, Redis (loopback 56379) and Nginx (loopback 5187). Run `docker compose down` only after stopping deployments and the worker.
 
-1. Connect a public repository, select an environment and pick a runtime. Static packages only root `index.html`; Node packages only root `server.js`, with built-in modules only. The entry file must be UTF-8 and at most 2 MiB. Node must listen on `0.0.0.0:8080`. No package installation, repository Dockerfiles, other files or build scripts are supported.
-2. Review the exact commit and runtime. Set `APPROVED_SOURCES` in `.env` to a comma-separated list of `owner/repo@<full-40-character-commit-sha>:static` or `owner/repo@<full-40-character-commit-sha>:node`. Do not include angle brackets. Empty means deny all. Approval is global to the worker, not scoped to a user. Review each new revision before adding it.
+1. Connect a public repository, select an environment and use **Detect runtime** or choose manually. Static packages only root `index.html`; Node packages only root `server.js`, with built-in modules only. These entry files must be UTF-8 and at most 2 MiB. Node must listen on `0.0.0.0:8080`. For multi-file projects see below.
+2. Review the exact commit and runtime. Set `APPROVED_SOURCES` in `.env` to a comma-separated list of `owner/repo@<full-40-character-commit-sha>:<runtime>` with `static`, `node`, `vite`, `fastapi` or `fullstack`. Do not include angle brackets. Empty means deny all. Approval is global to the worker, not scoped to a user. Review each new revision before adding it.
 3. In a separate terminal on the same machine, run `npm run worker` with Git and Docker available. Run only one worker. Restart it after changing approvals. The API never needs Docker access.
 4. Click **Deploy**. The API resolves the branch head and saves a queued record. The worker submits IDs to BullMQ, verifies approval, checks the clone matches the pinned SHA, and builds from a fixed template. A moved branch requires a new request. When no worker is running, requests remain queued. An unapproved attempt fails and shows the source identifier in history.
 5. Open `http://<deployment-id>.localhost:5187` from the console. Each release gets a new URL. The worker checks `GET /` through Nginx (2xx/3xx, two-second timeout, ten startup attempts). A replacement retires the old container only after passing readiness. The worker checks running apps on each reconciliation cycle and removes them after three consecutive failed HTTP checks or process exit. A refused proxy connection leaves health stale instead. Stop workloads before deleting an environment. Stopping the worker alone does not stop containers.
 
-Node deployments snapshot encrypted environment values at submission. Only single-line values are supported. `PORT`, `PATH`, `NODE_OPTIONS`, `NODE_PATH` and names starting with `LD_` are reserved. Static deployments do not receive variables. The worker passes values at runtime, not during the build. Docker administrators and the application can read them. Exact-value masking in captured logs cannot protect transformed values; never log secrets. Releases that passed readiness retain encrypted snapshots until their environment is deleted. Rollback restores old values even if subsequently edited or deleted; revoke compromised credentials at their issuer.
+Node and Python services snapshot encrypted environment values at submission. Only single-line values are supported. `PORT`, `PATH`, `NODE_OPTIONS`, `NODE_PATH` and names starting with `LD_` are reserved. Static and Vite frontends do not receive secrets. The worker passes values at runtime, not during the build. Docker administrators and the application can read them. Exact-value masking in captured logs cannot protect transformed values; never log secrets. Releases that passed readiness retain encrypted snapshots until their environment is deleted. Rollback restores old values even if subsequently edited or deleted; revoke compromised credentials at their issuer.
+
+### Multi-file runtimes
+
+Apply migrations and restart the API and single worker before using these options. `GET .../deployments/detect` suggests a runtime from the public Git tree without executing code. Detection is a heuristic, not approval. The worker checks the pinned revision independently. All five runtime names work for manual releases, signed pushes and rollback.
+
+- `vite`: looks under `frontend`, `web`, `client`, then the repository root for `package.json` and `index.html`. Requires `package-lock.json`. Node 24 runs `npm ci --ignore-scripts` then Vite with networking disabled for compilation. Nginx serves `dist` with SPA fallback. Default probe: `/`.
+- `fastapi`: looks for `requirements.txt` at root, `backend` or `api`. Include FastAPI and Uvicorn and use Python 3.13 compatible wheels. Module candidates are `backend.app`, `backend.main`, `main`, `app`, with an ASGI object named `app`. Default probe: `/openapi.json`. The working copy lives on 64 MiB temporary storage. Changes disappear on removal.
+- `fullstack`: builds both images, runs two separately capped containers sharing a network namespace and routes `/api/` to Uvicorn on loopback port 8000 without stripping the prefix. Both `/` and `/api/health` must answer. Use relative `/api` calls. For development bundles the web proxy also replaces literal `http://127.0.0.1:8000/api` and `http://localhost:8000/api` in served JS; avoid integrity hashes on rewritten assets. Logs and measurements combine both services; either exit fails the release.
+
+Override defaults in the app repository's root `deploydeck.json`, for example:
+
+```json
+{"webRoot":"frontend","apiRoot":".","output":"dist","module":"backend.app","healthPath":"/api/health"}
+```
+
+Roots are repository-relative, output is web-root-relative, and the module is relative to the Python root. Combined health paths must start with `/api/`. No arbitrary commands, symlinks or submodules. Source archives are capped at 32 MiB. Review all files, Vite plugins and dependencies before approval: compilation executes repository code inside the builder, dependency installs require network, and runtime caps do not cap the Docker builder. Keep credentials out of source. Use `npm run smoke:services` with Compose running, Docker BuildKit, npm, tar and network access to exercise a disposable two-service fixture; this is separate from CI.
 
 **Trust boundary:** use a dedicated development Docker host with trusted sources and users only. The worker has privileged access to the daemon. Applications run as non-root with read-only filesystems, dropped capabilities, 0.5 CPU, 256 MiB memory and 64 PIDs. Apps publish no host ports. They share a network with Nginx and each other, separate from PostgreSQL and Redis. Outbound networking is not isolated, and these controls are not a sandbox for hostile code. Build cache may remain on the host. No public app routing or TLS.
 
@@ -60,7 +76,7 @@ Relative to `/api/workspaces/:workspaceId/projects/:projectId/environments/:envi
 - `POST /` with `{ "runtime": "static" }` or `{ "runtime": "node" }` returns 202 and a pinned deployment. One candidate may build alongside the live release (409 if already pending).
 - `GET /` returns the latest 15 records plus older running releases with bounded logs, readiness, last check time and failure count. Viewers have read access. Runtime capture uses the last 80 lines and retains up to 8192 characters per log.
 - `GET /stream` sends ordered `ids` and `changed` records, including nullable `cpuPercent`, `memoryMiB` and `sampledAt`. The initial event includes all visible records; heartbeats can have an empty `changed` list.
-- `PUT /push` with `{ "runtime": "static" }`, `node` or `off` configures automatic deployment.
+- `PUT /push` with a supported runtime or `off` configures automatic deployment.
 - `POST /:id/rollback` rebuilds a previously healthy stopped or failed release from its original SHA and encrypted snapshot. The commit must still be available from GitHub and approved. Base image tags may change; this is not byte-identical image restoration.
 - `POST /:id/stop` with `{}` returns 202 for cancellation or a stop request. Developers and owners can start and stop workloads.
 

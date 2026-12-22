@@ -45,9 +45,9 @@ async function deploy(id: string) {
       build: { update: { succeeded: true, imageDigest: image.digest, finishedAt: new Date() } },
     } });
     phase = 'Container startup';
-    await start(release, image.digest);
+    await start(release, image);
     for (let attempt = 0; attempt < 10; attempt++) {
-      if (await probe(id)) {
+      if (await probe(id, image.healthPath) && (release.runtime !== 'fullstack' || await probe(id))) {
         const readyAt = new Date();
         await db.$transaction([
           db.deployment.updateMany({ where: { environmentId: release.environmentId, status: 'RUNNING' },
@@ -61,7 +61,7 @@ async function deploy(id: string) {
     }
     const state = await inspect(release);
     await cleanup(id);
-    await finish(id, 'FAILED', 'HTTP readiness failed. Check GET / on port 8080 and the proxy.', state.log);
+    await finish(id, 'FAILED', `HTTP readiness failed. Check GET ${state.healthPath} and the proxy.`, state.log);
   } catch (error) {
     const message = error instanceof RunnerError ? error.message : `${phase} failed. Check Git, Docker and runner configuration.`;
     await db.build.updateMany({ where: { deploymentId: id, finishedAt: null }, data: { succeeded: false, finishedAt: new Date() } });
@@ -81,7 +81,7 @@ async function monitor(release: Release) {
     await cleanup(release.id);
     await finish(release.id, 'FAILED', 'Container exited.', state.log);
   } else {
-    const healthy = await probe(release.id);
+    const healthy = await probe(release.id, state.healthPath) && (release.runtime !== 'fullstack' || await probe(release.id));
     if (healthy === null) return;
     const failures = healthy ? 0 : release.failures + 1;
     await db.deployment.update({ where: { id: release.id }, data: {
@@ -106,8 +106,8 @@ queue.on('error', report);
 worker.on('failed', job => log('worker', 'job.interrupted', { id: job?.id ?? 'unknown' }, 'error'));
 
 async function collectMetrics() {
-  const running = await db.deployment.findMany({ where: { status: 'RUNNING', stopRequested: false }, select: { id: true } });
-  const samples = await sample(running.map(item => item.id));
+  const running = await db.deployment.findMany({ where: { status: 'RUNNING', stopRequested: false }, select: { id: true, runtime: true } });
+  const samples = await sample(running);
   const sampledAt = new Date();
   for (const { id, cpuPercent, memoryMiB } of samples) {
     await db.deployment.updateMany({ where: { id, status: 'RUNNING' }, data: { cpuPercent, memoryMiB, sampledAt } });

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Box, ChevronRight, GitBranch, KeyRound, Plus, Trash2 } from 'lucide-react';
 import { api } from './api';
-import { Deployments } from './deployments';
+import { Deployments, RuntimeOptions } from './deployments';
 import { Overview } from './overview';
 
 type Environment = { id: string; name: string; pushRuntime: string | null; variables: { key: string }[] };
@@ -137,7 +137,7 @@ function Environments({ environments, path, change, canEdit, owner, connected, s
         <label htmlFor="push-runtime">Deploy on GitHub push</label>
         <select id="push-runtime" disabled={!canEdit} value={current.pushRuntime ?? 'off'}
           onChange={event => change('PUT', `${target}/deployments/push`, { runtime: event.target.value })}>
-          <option value="off">Off</option><option value="static">Static / index.html</option><option value="node">Node.js / server.js</option>
+          <option value="off">Off</option><RuntimeOptions />
         </select>
       </>}
       <Deployments key={`deploy-${current.id}`} path={`${target}/deployments`} canEdit={canEdit} connected={connected} />
