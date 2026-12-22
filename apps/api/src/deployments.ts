@@ -22,7 +22,7 @@ class PushInput {
 }
 
 type Snapshot = { environmentId: string; source: string; branch: string; commitSha: string;
-  runtime: string; rollbackOf?: string; pushHash?: string };
+  runtime: string; backendUrl?: string | null; rollbackOf?: string; pushHash?: string };
 
 async function enqueue(database: Database, workspaceId: string, actorId: string | null, snapshot: Snapshot) {
   const { environmentId, rollbackOf, pushHash } = snapshot;
@@ -38,8 +38,10 @@ async function enqueue(database: Database, workspaceId: string, actorId: string 
       const select = { key: true, ciphertext: true };
       const variables = rollbackOf ? await db.deploymentSecret.findMany({ where: { deploymentId: rollbackOf }, select })
         : ['node', 'fastapi', 'fullstack'].includes(snapshot.runtime) ? await db.environmentVariable.findMany({ where: { environmentId }, select }) : [];
+      const backendUrl = rollbackOf ? snapshot.backendUrl : snapshot.runtime === 'vite' ?
+        (await db.environment.findUniqueOrThrow({ where: { id: environmentId }, select: { backendUrl: true } })).backendUrl : null;
       const record = await db.deployment.create({ data: {
-        ...snapshot, secrets: { create: variables }, buildLog: 'Queued for the deployment worker.',
+        ...snapshot, backendUrl, secrets: { create: variables }, buildLog: 'Queued for the deployment worker.',
       }, select: { id: true, status: true, commitSha: true } });
       const action = rollbackOf ? 'rollback' : pushHash ? 'push' : 'queued';
       await db.auditLog.create({ data: { organizationId: workspaceId, actorId, action: `deployment.${action}:${record.id}` } });
@@ -118,7 +120,7 @@ export class DeploymentController {
   async history(@Req() request: ScopedRequest) {
     const environmentId = request.params.environmentId;
     const select = {
-        id: true, source: true, branch: true, runtime: true, commitSha: true,
+        id: true, source: true, branch: true, runtime: true, commitSha: true, backendUrl: true,
         createdAt: true, status: true, buildLog: true, runtimeLog: true, stopRequested: true,
         readyAt: true, checkedAt: true, failures: true, rollbackOf: true,
         cpuPercent: true, memoryMiB: true, sampledAt: true,
@@ -154,8 +156,8 @@ export class DeploymentController {
       id, environmentId, readyAt: { not: null }, status: { in: ['STOPPED', 'FAILED'] },
     } });
     if (!prior) throw new NotFoundException('No previously healthy deployment found.');
-    const { source, branch, commitSha, runtime } = prior;
-    return enqueue(this.db, workspaceId, request.userId, { environmentId, source, branch, commitSha, runtime, rollbackOf: id });
+    const { source, branch, commitSha, runtime, backendUrl } = prior;
+    return enqueue(this.db, workspaceId, request.userId, { environmentId, source, branch, commitSha, runtime, backendUrl, rollbackOf: id });
   }
 
   @Put('push')

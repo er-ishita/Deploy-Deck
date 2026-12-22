@@ -5,7 +5,7 @@ import { api } from './api';
 type Release = {
   id: string; source: string; branch: string; commitSha: string; createdAt: string;
   status: 'QUEUED' | 'BUILDING' | 'STARTING' | 'RUNNING' | 'STOPPED' | 'FAILED';
-  stopRequested: boolean; runtime: string; buildLog: string; runtimeLog: string;
+  stopRequested: boolean; runtime: string; buildLog: string; runtimeLog: string; backendUrl: string | null;
   readyAt: string | null; checkedAt: string | null; failures: number; rollbackOf: string | null;
   sampledAt: string | null; cpuPercent: number | null; memoryMiB: number | null;
 };
@@ -51,9 +51,9 @@ function Logs({ release }: { release: Release }) {
   </div>;
 }
 
-export function Deployments({ path, canEdit, connected }: { path: string; canEdit: boolean; connected: boolean }) {
+export function Deployments({ path, canEdit, connected, backendUrl }: { path: string; canEdit: boolean; connected: boolean; backendUrl: string | null }) {
   const [history, setHistory] = useState<Release[]>([]);
-  const [runtime, setRuntime] = useState('static');
+  const [runtime, setRuntime] = useState(backendUrl ? 'vite' : 'static');
   const [suggestion, suggest] = useState('');
   const [detecting, setDetecting] = useState(false);
   async function detectRuntime() {
@@ -63,8 +63,9 @@ export function Deployments({ path, canEdit, connected }: { path: string; canEdi
     try {
       const result = await api(`${path}/detect`);
       if (!result.runtime) throw new Error('No conventional app layout found. Choose a runtime and configure deploydeck.json.');
-      setRuntime(result.runtime);
-      suggest(`${result.source}@${result.commitSha}:${result.runtime}`);
+      const selected = backendUrl && result.runtime === 'fullstack' ? 'vite' : result.runtime;
+      setRuntime(selected);
+      suggest(`${result.source}@${result.commitSha}:${selected}`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Cannot detect runtime.');
     } finally { setDetecting(false); }
@@ -149,6 +150,7 @@ export function Deployments({ path, canEdit, connected }: { path: string; canEdi
       <p>{['static', 'node'].includes(runtime) ? 'Only the root entry file is packaged.' :
         'Configure roots, output and health path in deploydeck.json or use detected defaults.'} The operator must approve the exact commit and runtime.</p>
       {runtime === 'fullstack' && <p>Use /api for backend requests. Only FastAPI receives environment variables.</p>}
+      {backendUrl && <p>{runtime === 'vite' ? `Public API: ${backendUrl}` : 'The saved external API is only used for React / Vite releases.'}</p>}
       <button className="solid" disabled={pending || detecting || !ready} onClick={() => submit()}>{pending ? 'Queuing...' : 'Deploy'}</button>
     </>}
     {!connected && !candidate && <p>Connect a repository to deploy.</p>}
@@ -160,6 +162,7 @@ export function Deployments({ path, canEdit, connected }: { path: string; canEdi
       <summary><strong>{item.status === 'RUNNING' && item.stopRequested ? 'STOPPING' : item.status}</strong> / {item.commitSha.slice(0, 8)} / {item.runtime}{item.rollbackOf && ' / rollback'}</summary>
       <p>{item.source} / {item.branch}<br />{new Date(item.createdAt).toLocaleString()}</p>
       <code>{item.source}@{item.commitSha}:{item.runtime}</code>
+      {item.backendUrl && <p>External API: {item.backendUrl}</p>}
       {canEdit && item.readyAt && ['FAILED', 'STOPPED'].includes(item.status) && <button disabled={!!candidate || pending || !ready} onClick={() => {
         if (confirm('Rebuild this revision with its original environment values and replace the live app once healthy?')) void submit(item.id, 'rollback');
       }}>Roll back to this release</button>}

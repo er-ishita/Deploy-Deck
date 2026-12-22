@@ -1,8 +1,10 @@
 import { detect } from './runtimes';
+import { validBackend } from './hosting';
 
 export class RunnerError extends Error {}
 
-export function servicePlan(runtime: string, files: Set<string>, manifest = '{}') {
+export function servicePlan(runtime: string, files: Set<string>, manifest = '{}', backendUrl?: string | null) {
+  if (backendUrl && (runtime !== 'vite' || !validBackend(backendUrl))) throw new RunnerError('Invalid external backend URL.');
   let options;
   try { options = JSON.parse(manifest); } catch { throw new RunnerError('Invalid deploydeck.json syntax.'); }
   const keys = ['webRoot', 'apiRoot', 'output', 'module', 'healthPath'];
@@ -33,7 +35,7 @@ export function servicePlan(runtime: string, files: Set<string>, manifest = '{}'
     requireFile(`${api}requirements.txt`);
     requireFile(`${api}${module.replaceAll('.', '/')}.py`);
   }
-  return { webRoot, apiRoot, output, module, combined, healthPath };
+  return { webRoot, apiRoot, output, module, combined, healthPath, backendUrl };
 }
 
 export function pythonTemplate(plan: ReturnType<typeof servicePlan>) {
@@ -58,6 +60,7 @@ ADD --chown=node:node source.tar /source/
 WORKDIR /source/${plan.webRoot}
 USER node
 RUN npm ci --ignore-scripts --no-audit --no-fund
+${plan.backendUrl || plan.combined ? `ENV VITE_API_URL=${plan.backendUrl || '/api'}` : ''}
 RUN --network=none node node_modules/vite/bin/vite.js build --outDir ${plan.output} && test -f ${plan.output}/index.html
 FROM nginx:alpine
 COPY nginx.conf /etc/nginx/nginx.conf
@@ -67,7 +70,8 @@ ENTRYPOINT ["nginx", "-g", "daemon off;"]
 `;
 }
 
-export function webProxy(combined: boolean) {
+export function webProxy(combined: boolean, backendUrl?: string | null) {
+  const base = backendUrl || '/api';
   return `pid /tmp/nginx.pid;
 error_log /dev/stderr;
 events { worker_connections 256; }
@@ -82,12 +86,13 @@ http {
   server {
     listen 8080;
     root /site;
-    ${combined ? `location ^~ /api/ { proxy_pass http://127.0.0.1:8000; }
+    ${combined ? 'location ^~ /api/ { proxy_pass http://127.0.0.1:8000; }' : ''}
+    ${combined || backendUrl ? `
     location ~ \\.m?js$ {
       sub_filter_types application/javascript text/javascript;
       sub_filter_once off;
-      sub_filter 'http://127.0.0.1:8000/api' '/api';
-      sub_filter 'http://localhost:8000/api' '/api';
+      sub_filter 'http://127.0.0.1:8000/api' '${base}';
+      sub_filter 'http://localhost:8000/api' '${base}';
     }` : ''}
     location / { try_files $uri $uri/ /index.html; }
   }

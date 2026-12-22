@@ -95,7 +95,7 @@ export async function build(release: Release, progress?: (log: string) => Promis
         files.add(line.slice(line.indexOf('\t') + 1));
       }
       const manifest = files.has('deploydeck.json') ? (await git(['--git-dir=repo', 'show', 'FETCH_HEAD:deploydeck.json'])).stdout : undefined;
-      const plan = servicePlan(release.runtime, files, manifest);
+      const plan = servicePlan(release.runtime, files, manifest, release.backendUrl);
       const archive = await execute('git', ['--git-dir=repo', 'archive', '--format=tar', 'FETCH_HEAD', '--', '.',
         ':(exclude,glob)**/.env*', ':(exclude,glob)**/.npmrc', ':(exclude,glob)**/node_modules/**'],
       { ...settings, encoding: 'buffer', maxBuffer: 32 * 1024 * 1024, timeout: 180000 }).catch(() => {
@@ -126,7 +126,7 @@ export async function buildServices(context: string, image: string, runtime: str
     if (!plan.combined) return { ...backend, healthPath: plan.healthPath };
   }
   await writeFile(join(context, 'Dockerfile'), webTemplate(plan));
-  await writeFile(join(context, 'nginx.conf'), webProxy(plan.combined));
+  await writeFile(join(context, 'nginx.conf'), webProxy(plan.combined, plan.backendUrl));
   const web = await buildImage(context, image, true, progress);
   return { ...web, backend: backend?.digest, healthPath: plan.healthPath,
     log: backend ? `API: ${backend.log.slice(-3800)}\nWeb: ${web.log.slice(-4200)}` : web.log };

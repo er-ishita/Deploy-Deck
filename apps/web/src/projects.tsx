@@ -3,8 +3,9 @@ import { Box, ChevronRight, GitBranch, KeyRound, Plus, Trash2 } from 'lucide-rea
 import { api } from './api';
 import { Deployments, RuntimeOptions } from './deployments';
 import { Overview } from './overview';
+import { Hosting, type Settings } from './hosting';
 
-type Environment = { id: string; name: string; pushRuntime: string | null; variables: { key: string }[] };
+type Environment = Settings & { id: string; name: string; pushRuntime: string | null; variables: { key: string }[] };
 type Repository = { owner: string; name: string; branch: string };
 export type Project = { id: string; name: string; repository: Repository | null; environments: Environment[] };
 type Props = {
@@ -133,6 +134,7 @@ function Environments({ environments, path, change, canEdit, owner, connected, s
       <select id="environment" value={current.id} onChange={event => select(event.target.value)}>
         {environments.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
       </select>
+      {canEdit && <Hosting key={current.id} settings={current} save={value => change('PUT', `${target}/hosting`, value)} />}
       {connected && <>
         <label htmlFor="push-runtime">Deploy on GitHub push</label>
         <select id="push-runtime" disabled={!canEdit} value={current.pushRuntime ?? 'off'}
@@ -140,7 +142,7 @@ function Environments({ environments, path, change, canEdit, owner, connected, s
           <option value="off">Off</option><RuntimeOptions />
         </select>
       </>}
-      <Deployments key={`deploy-${current.id}`} path={`${target}/deployments`} canEdit={canEdit} connected={connected} />
+      <Deployments key={`deploy-${current.id}-${current.backendUrl}`} path={`${target}/deployments`} canEdit={canEdit} connected={connected} backendUrl={current.backendUrl} />
       <h3><KeyRound size={18} />Variables ({current.variables.length})</h3>
       <p>Values are encrypted and cannot be viewed after saving.</p>
       {current.variables.map(({ key }) => <div className="row between variable" key={key}><code>{key}</code>

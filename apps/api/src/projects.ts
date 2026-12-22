@@ -9,6 +9,7 @@ import { AuthRequest, SessionGuard } from './auth';
 import { Database } from './database';
 import { BranchInput, GitHub, RepositoryInput } from './github';
 import { encryptVariable } from './variables';
+import { HostingInput, hostingSettings } from './hosting';
 
 class NameInput {
   @Matches(/^[a-zA-Z0-9][a-zA-Z0-9 _.-]{0,62}(?<! )$/, { message: 'Use 1-63 characters, starting with a letter or number and no trailing spaces.' })
@@ -110,6 +111,14 @@ export class ProjectController {
       organizationId: request.params.workspaceId, name: input.name,
       environments: { create: ['development', 'staging', 'production'].map(name => ({ name })) },
     } }));
+  }
+
+  @Put(':projectId/environments/:environmentId/hosting')
+  hosting(@Req() request: ScopedRequest, @Body() input: HostingInput) {
+    const data = hostingSettings(input);
+    return this.change(request, 'environment.hosting', db => db.environment.update({
+      where: { id: request.params.environmentId }, data, select: { id: true },
+    }));
   }
 
   @Patch(':projectId')

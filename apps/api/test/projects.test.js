@@ -206,11 +206,24 @@ test('detects the pinned layout within the workspace and keeps browser builds fr
     const result = await owner.client.get(`${path}/detect`).expect(200);
     expect(result.body).toMatchObject({ runtime: 'fullstack', commitSha: sha, webRoot: 'frontend' });
     expect(mock.mock.calls[1][0]).toContain(`/git/trees/${sha}`);
+    const hosting = `${environment}/hosting`;
+    const config = { provider: 'firebase', destination: 'example-host', customDomain: 'App.Example.com', backendUrl: 'https://api.example.com/api/' };
+    await send('put', hosting, config, outsider).expect(404);
+    await send('put', hosting, { ...config, backendUrl: 'https://user:pass@example.com' }).expect(400);
+    await send('put', hosting, { ...config, backendUrl: 'https://example.com/api?token=private' }).expect(400);
+    await send('put', hosting, { ...config, customDomain: 'https://not-a-domain' }).expect(400);
+    await send('put', hosting, config).expect(200);
+    const projects = await owner.client.get(base).expect(200);
+    expect(projects.body[0].environments.find(item => item.id === environment.split('/').pop())).toMatchObject({
+      backendUrl: 'https://api.example.com/api', customDomain: 'app.example.com', provider: 'firebase',
+    });
     await send('put', `${environment}/variables`, { key: 'API_ONLY', value: 'test' }).expect(200);
     for (const runtime of ['vite', 'fastapi']) {
       const { body } = await send('post', path, { runtime }).expect(202);
       const count = await db.deploymentSecret.count({ where: { deploymentId: body.id } });
       expect(count).toBe(runtime === 'vite' ? 0 : 1);
+      const release = await db.deployment.findUniqueOrThrow({ where: { id: body.id } });
+      expect(release.backendUrl).toBe(runtime === 'vite' ? 'https://api.example.com/api' : null);
       await send('post', `${path}/${body.id}/stop`, {}).expect(202);
     }
     await send('delete', `${environment}/variables/API_ONLY`).expect(204);

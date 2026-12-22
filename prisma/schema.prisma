@@ -104,6 +104,10 @@ model Environment {
   deployments Deployment[]
   domains     Domain[]
   pushRuntime String?
+  backendUrl  String?
+  provider    String                @default("local")
+  destination String?
+  customDomain String?
 
   @@unique([projectId, name])
 }
@@ -125,6 +129,7 @@ model Deployment {
   source        String             @default("")
   branch        String             @default("")
   runtime       String             @default("static")
+  backendUrl    String?
   buildLog      String             @default("")
   runtimeLog    String             @default("")
   stopRequested Boolean            @default(false)

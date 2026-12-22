@@ -55,6 +55,19 @@ Roots are repository-relative, output is web-root-relative, and the module is re
 
 **Trust boundary:** use a dedicated development Docker host with trusted sources and users only. The worker has privileged access to the daemon. Applications run as non-root with read-only filesystems, dropped capabilities, 0.5 CPU, 256 MiB memory and 64 PIDs. Apps publish no host ports. They share a network with Nginx and each other, separate from PostgreSQL and Redis. Outbound networking is not isolated, and these controls are not a sandbox for hostile code. Build cache may remain on the host. No public app routing or TLS.
 
+### Bring your own API and hosting
+
+After upgrading, stop the API and worker before `npx prisma generate` on Windows, run `npm run db:deploy`, rebuild and restart both. Open **Environments > Hosting & backend**. These settings are public workspace metadata. Never put tokens or provider credentials here. `PUT .../environments/:environmentId/hosting` saves `provider`, `destination`, `backendUrl` and `customDomain` together. Empty strings clear optional values.
+
+For a hosted backend, save an HTTPS base such as `https://api.example.com/api`, select **React / Vite**, and use `import.meta.env.VITE_API_URL` in the frontend. Allow the deployed browser origin in the API's CORS policy. The URL is pinned when queuing a Vite release, including pushes, and reused on rollback. Fullstack instead uses its paired local API. The management API never requests the supplied URL. DeployDeck cannot infer arbitrary endpoints or change backend authentication.
+
+**Local Docker and cloud publishing are separate.** The Deploy button and GitHub push always run the local worker. Choose a provider, save the settings and download the helper and plan into a trusted directory. Use Node 24. For S3, Firebase Hosting or Railway, put a reviewed, already-built static site in `dist/` beside the downloads. Do not supply a source checkout or secrets. Build with `VITE_API_URL` set if needed. The helper stages a copy and substitutes the same two development API literals as the local proxy. It does not rebuild source or support integrity hashes for rewritten files.
+
+1. Run `node deploydeck-agent.mjs` offline. It checks the plan and build and previews a fixed command. This is a rules-based CLI, not a model or a background daemon.
+2. Verify the destination, CLI identity, permissions and costs. Sign in to the relevant provider CLI locally. Run `node deploydeck-agent.mjs --publish` and type the exact target to confirm. Publishing needs a network connection and can overwrite live content. Never publish a plan you did not review.
+3. Use an existing S3 bucket (AWS CLI sync without delete), Firebase project (Firebase CLI, default Hosting site only), linked Railway project/environment and website service (Railway CLI), or existing Git-linked Render service (Render CLI triggers its configured branch, **not** local files). For Render configure the build root, output and public Vite variable on the service. Firestore is separate: configure its SDK and database rules in your app; this helper never deploys data or rules.
+4. Add your registered domain in the hosting provider console. Follow its ownership verification, DNS and TLS steps; for S3 use CloudFront with a certificate. Saving a hostname is not ownership verification. Check HTTPS and a real API request before switching traffic. Provider deployment logs and rollback remain with the provider.
+
 ### GitHub push deployments
 
 Set a long, random `GITHUB_WEBHOOK_SECRET` in `.env` and restart the API. This is a single operator-controlled secret for the installation; do not share it with tenants. Forward **only** `POST /api/hooks/github` through a trusted HTTPS endpoint to Nest. GitHub cannot reach localhost directly. Configure a repository webhook for push events with JSON and the same secret. Select a push runtime per environment. Saving or disconnecting the repository resets this setting.

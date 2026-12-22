@@ -24,6 +24,14 @@ test('configures standalone services with custom roots and output', () => {
   expect(() => servicePlan('vite', new Set(['package.json']))).toThrow('package-lock.json');
 });
 
+test('only a public API base may enter a Vite template', () => {
+  const url = 'https://api.example.com/v1';
+  expect(webTemplate(servicePlan('vite', files, '{}', url))).toContain(`ENV VITE_API_URL=${url}`);
+  expect(webProxy(false, url)).toContain(url);
+  expect(() => servicePlan('vite', files, '{}', 'https://example.com/\nRUN echo')).toThrow('backend URL');
+  expect(() => servicePlan('fullstack', files, '{}', url)).toThrow('backend URL');
+});
+
 test.each([{ webRoot: '../outside' }, { output: '/tmp' }, { module: 'main:other' }, { command: 'custom' },
   { apiRoot: 'api\nRUN echo' }, { healthPath: 'https://example.com' }, { healthPath: '/' }])('rejects invalid manifest %j', config => {
   expect(() => servicePlan('fullstack', files, JSON.stringify(config))).toThrow('deploydeck.json');

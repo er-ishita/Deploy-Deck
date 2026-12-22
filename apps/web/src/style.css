@@ -63,6 +63,11 @@ header { justify-content: space-between; padding: 20px 6vw; border-bottom: 1px s
 .releases summary { cursor: pointer; background: #f1f7f5; border-radius: 6px; padding: 12px; }
 .releases h4 { margin: 14px 0 4px; }
 .releases a { color: #006d53; }
+.hosting { margin: 18px 0; border: 1px solid #cce1db; border-radius: 10px; padding: 14px; background: #f6fbf9; font-size: 14px; }
+.hosting summary { cursor: pointer; color: #10473c; font-weight: 600; }
+.hosting a { color: #006d53; font-weight: 600; }
+.hosting p { line-height: 1.5; margin: 10px 0; }
+.hosting code, .releases code { overflow-wrap: anywhere; }
 .releases pre { white-space: pre-wrap; overflow: auto; max-height: 200px; padding: 14px; background: #0a302d; color: #defaf1; border-radius: 8px; }
 .projects button:not(.solid) { font-size: 14px; }
 .console { min-height: 100svh; background: #f7faf9; padding-bottom: 1px; }
