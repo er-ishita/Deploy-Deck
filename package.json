@@ -8,12 +8,20 @@
     "@prisma/client": "^6.19.2"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.66.1",
     "@types/node": "^24.19.5",
     "concurrently": "^9.2.5",
+    "eslint": "^10.17.0",
     "prisma": "^6.19.2",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.77.0"
   },
   "scripts": {
+    "lint": "eslint apps/api/src apps/web/src e2e playwright.config.ts apps/web/vite.config.ts apps/api/test scripts",
+    "test:e2e": "node --env-file=.env node_modules/@playwright/test/cli.js test",
+    "start:api": "node --env-file=.env apps/api/dist/main.js",
+    "start:worker": "node --env-file=.env apps/api/dist/worker.js",
     "worker": "npm run worker -w api",
     "dev": "concurrently -k npm:dev:api npm:dev:web",
     "dev:api": "npm run dev -w api",
