@@ -43,7 +43,7 @@ function name(id: string) {
   return `deploydeck-${id}`;
 }
 
-export async function build(release: Release) {
+export async function build(release: Release, progress?: (log: string) => Promise<void>) {
   if (!approved(release)) throw new RunnerError('Source not approved. Ask the operator to review this commit and runtime.');
   const folder = await mkdtemp(join(tmpdir(), 'deploydeck-build-'));
   try {
@@ -74,9 +74,28 @@ export async function build(release: Release) {
       `FROM ${base}`, 'WORKDIR /app', `COPY ${entry} .`, 'USER 65532:65532', `CMD ${JSON.stringify(command)}`, '',
     ].join('\n'));
     const image = name(release.id);
-    const result = await docker(['build', '--network=none', '--progress=plain', '-t', image, context], 180000);
+    const task = docker(['build', '--network=none', '--progress=plain', '-t', image, context], 180000);
+    let output = '';
+    let sent = '';
+    let writing = false;
+    const capture = (chunk: string) => { output = (output + chunk).slice(-8192); };
+    task.child.stdout?.setEncoding('utf8').on('data', capture);
+    task.child.stderr?.setEncoding('utf8').on('data', capture);
+    const timer = setInterval(() => {
+      if (!progress || writing || sent === output) return;
+      sent = output;
+      writing = true;
+      void progress(sent).catch(() => {}).finally(() => { writing = false; });
+    }, 750);
+    try {
+      await task;
+    } catch {
+      throw new RunnerError(`Image build failed.\n${output}`);
+    } finally {
+      clearInterval(timer);
+    }
     const digest = await docker(['image', 'inspect', '--format={{.Id}}', image]);
-    return { digest: digest.stdout.trim(), log: `${result.stdout}${result.stderr}`.slice(-8192) };
+    return { digest: digest.stdout.trim(), log: output };
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
@@ -119,6 +138,21 @@ export async function inspect(release: Release) {
   let log = logs ? `${logs.stdout}${logs.stderr}` : 'Log output exceeded the capture limit.';
   for (const { value } of variables(release)) log = log.replaceAll(value, '[redacted]');
   return { running: state.stdout.trim() === `${image} running`, log: log.slice(-8192) };
+}
+
+export function parseStats(line: string) {
+  const match = /^deploydeck-([a-f0-9-]{36})\s+([\d.]+)%\s+([\d.]+)(B|KiB|MiB|GiB)\s+\//.exec(line);
+  if (!match) return null;
+  const cpuPercent = Number(match[2]);
+  const memoryMiB = Number(match[3]) * 1024 ** (['B', 'KiB', 'MiB', 'GiB'].indexOf(match[4]) - 2);
+  if (!Number.isFinite(cpuPercent) || !Number.isFinite(memoryMiB)) return null;
+  return { id: match[1], cpuPercent, memoryMiB };
+}
+
+export async function sample(ids: string[]) {
+  if (!ids.length) return [];
+  const result = await docker(['stats', '--no-stream', '--format={{.Name}} {{.CPUPerc}} {{.MemUsage}}', ...ids.map(name)], 10000);
+  return result.stdout.split(/\r?\n/).map(parseStats).filter(item => item !== null);
 }
 
 export async function cleanup(id: string) {

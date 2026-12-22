@@ -1,7 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import { Queue, Worker } from 'bullmq';
 import { setTimeout as delay } from 'node:timers/promises';
-import { approved, build, cleanup, inspect, probe, Release, RunnerError, start } from './runner';
+import { approved, build, cleanup, inspect, probe, Release, RunnerError, sample, start } from './runner';
 
 const db = new PrismaClient();
 const connection = { host: '127.0.0.1', port: 56379 };
@@ -33,7 +33,9 @@ async function deploy(id: string) {
   await db.build.create({ data: { deploymentId: id } });
   let phase = 'Clone or image build';
   try {
-    const image = await build(release);
+    const image = await build(release, async buildLog => {
+      await db.deployment.updateMany({ where: { id, status: 'BUILDING' }, data: { buildLog } });
+    });
     await db.deployment.update({ where: { id }, data: {
       status: 'STARTING', buildLog: image.log,
       build: { update: { succeeded: true, imageDigest: image.digest, finishedAt: new Date() } },
@@ -98,6 +100,15 @@ worker.on('error', report);
 queue.on('error', report);
 worker.on('failed', job => console.error('Deployment job interrupted:', job?.id));
 
+async function collectMetrics() {
+  const running = await db.deployment.findMany({ where: { status: 'RUNNING', stopRequested: false }, select: { id: true } });
+  const samples = await sample(running.map(item => item.id));
+  const sampledAt = new Date();
+  for (const { id, cpuPercent, memoryMiB } of samples) {
+    await db.deployment.updateMany({ where: { id, status: 'RUNNING' }, data: { cpuPercent, memoryMiB, sampledAt } });
+  }
+}
+
 async function reconcile() {
   const pending = await db.deployment.findMany({
     where: { status: { in: ['QUEUED', 'BUILDING', 'STARTING'] } },
@@ -116,10 +127,13 @@ async function main() {
   await queue.waitUntilReady();
   void worker.run().catch(report);
   console.log('Deployment worker listening on deploydeck.');
+  let sampling: Promise<void> | undefined;
   while (!stopping) {
     await reconcile().catch(() => console.error('Reconciliation failed. Check PostgreSQL and Redis.'));
+    sampling ??= collectMetrics().catch(() => console.error('Container metrics unavailable.')).finally(() => { sampling = undefined; });
     await delay(4000);
   }
+  await sampling;
   await worker.close();
   await queue.close();
   await db.$disconnect();

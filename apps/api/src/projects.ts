@@ -1,6 +1,6 @@
 import {
   BadRequestException, Body, CanActivate, ConflictException, Controller, Delete,
-  ExecutionContext, ForbiddenException, HttpCode, Injectable, NotFoundException,
+  ExecutionContext, ForbiddenException, Get, HttpCode, Injectable, NotFoundException,
   Patch, Post, Put, Req, UseGuards,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -28,6 +28,10 @@ export class ProjectGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext) {
     const request = context.switchToHttp().getRequest<ScopedRequest>();
+    return this.authorize(request);
+  }
+
+  async authorize(request: ScopedRequest) {
     const { workspaceId, projectId, environmentId } = request.params;
     for (const id of [workspaceId, projectId, environmentId]) {
       if (id !== undefined && !isUUID(id)) throw new BadRequestException('Invalid identifier.');
@@ -54,6 +58,20 @@ export class ProjectGuard implements CanActivate {
 @UseGuards(SessionGuard, ProjectGuard)
 export class ProjectController {
   constructor(private readonly db: Database, private readonly github: GitHub) {}
+
+  @Get('overview')
+  async overview(@Req() request: ScopedRequest) {
+    const where = { environment: { project: { organizationId: request.params.workspaceId } } };
+    const select = {
+      id: true, commitSha: true, status: true, createdAt: true, stopRequested: true, failures: true, checkedAt: true,
+      environment: { select: { id: true, name: true, projectId: true, project: { select: { name: true } } } },
+    } as const;
+    const [active, recent] = await this.db.$transaction([
+      this.db.deployment.findMany({ where: { ...where, status: { notIn: ['STOPPED', 'FAILED'] } }, select }),
+      this.db.deployment.findMany({ where, orderBy: { createdAt: 'desc' }, take: 10, select }),
+    ]);
+    return { active, recent };
+  }
 
   private async change(request: ScopedRequest, action: string, operation: (db: Prisma.TransactionClient) => Promise<unknown>) {
     const { workspaceId, projectId } = request.params;

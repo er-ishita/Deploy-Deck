@@ -130,6 +130,9 @@ model Deployment {
   stopRequested Boolean            @default(false)
   readyAt       DateTime?
   checkedAt     DateTime?
+  sampledAt     DateTime?
+  cpuPercent    Float?
+  memoryMiB     Float?
   failures      Int                @default(0)
   rollbackOf    String?            @db.Uuid
   pushHash      String?

@@ -1,7 +1,8 @@
 import {
   Body, ConflictException, Controller, Get, HttpCode, NotFoundException,
-  ForbiddenException, Param, ParseUUIDPipe, Post, Put, RawBodyRequest, Req, UseGuards,
+  ForbiddenException, Param, ParseUUIDPipe, Post, Put, RawBodyRequest, Req, Sse, UseGuards,
 } from '@nestjs/common';
+import { exhaustMap, filter, timer } from 'rxjs';
 import type { Request } from 'express';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { Prisma } from '@prisma/client';
@@ -94,7 +95,23 @@ export class PushController {
 @Controller('workspaces/:workspaceId/projects/:projectId/environments/:environmentId/deployments')
 @UseGuards(SessionGuard, ProjectGuard)
 export class DeploymentController {
-  constructor(private readonly db: Database, private readonly github: GitHub) {}
+  constructor(private readonly db: Database, private readonly github: GitHub,
+    private readonly sessions: SessionGuard, private readonly projects: ProjectGuard) {}
+
+  @Sse('stream')
+  stream(@Req() request: ScopedRequest) {
+    let previous = new Map<string, string>();
+    return timer(0, 2000).pipe(exhaustMap(async tick => {
+      await this.sessions.authorize(request);
+      await this.projects.authorize(request);
+      const records = await this.history(request);
+      const current = new Map(records.map(record => [record.id, JSON.stringify(record)]));
+      const changed = records.filter(record => current.get(record.id) !== previous.get(record.id));
+      const updated = changed.length > 0 || previous.size !== current.size;
+      previous = current;
+      return { data: { ids: [...current.keys()], changed }, send: updated || tick % 6 === 0 };
+    }), filter(event => event.send));
+  }
 
   @Get()
   async history(@Req() request: ScopedRequest) {
@@ -103,6 +120,7 @@ export class DeploymentController {
         id: true, source: true, branch: true, runtime: true, commitSha: true,
         createdAt: true, status: true, buildLog: true, runtimeLog: true, stopRequested: true,
         readyAt: true, checkedAt: true, failures: true, rollbackOf: true,
+        cpuPercent: true, memoryMiB: true, sampledAt: true,
     } as const;
     const recent = await this.db.deployment.findMany({ where: { environmentId }, orderBy: { createdAt: 'desc' }, take: 15, select });
     const older = await this.db.deployment.findMany({ where: {

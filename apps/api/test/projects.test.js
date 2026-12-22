@@ -2,7 +2,44 @@ const { randomUUID, randomBytes, createDecipheriv, createHmac } = require('node:
 const request = require('supertest');
 const { createApp } = require('../dist/app');
 const { Database } = require('../dist/database');
-const { approved } = require('../dist/runner');
+const { approved, parseStats } = require('../dist/runner');
+const { DeploymentController } = require('../dist/deployments');
+
+test('normalizes Docker memory units and rejects missing measurements', () => {
+  const id = randomUUID();
+  expect(parseStats(`deploydeck-${id} 12.34% 512KiB / 256MiB`)).toEqual({ id, cpuPercent: 12.34, memoryMiB: 0.5 });
+  expect(parseStats(`deploydeck-${id} 0.00% 0B / 256MiB`).memoryMiB).toBe(0);
+  expect(parseStats(`deploydeck-${id} -- -- / --`)).toBeNull();
+});
+
+test('streams changed releases only and rechecks authorization before sending logs', async () => {
+  jest.useFakeTimers();
+  const session = { authorize: jest.fn().mockResolvedValue(true) };
+  const scope = { authorize: jest.fn().mockResolvedValue(true) };
+  const controller = new DeploymentController(null, null, session, scope);
+  const first = { id: randomUUID(), runtimeLog: 'ready' };
+  const second = { id: randomUUID(), runtimeLog: 'starting' };
+  controller.history = jest.fn().mockResolvedValue([first, second]);
+  const events = [];
+  const denied = jest.fn();
+  const subscription = controller.stream({}).subscribe({ next: event => events.push(event.data), error: denied });
+  try {
+    await jest.advanceTimersByTimeAsync(2000);
+    expect(events).toEqual([{ ids: [first.id, second.id], changed: [first, second] }]);
+    const updated = { ...second, runtimeLog: 'ready', memoryMiB: 12 };
+    controller.history.mockResolvedValue([first, updated]);
+    await jest.advanceTimersByTimeAsync(2000);
+    expect(events[1].changed).toEqual([updated]);
+    scope.authorize.mockRejectedValue(new Error('Access revoked'));
+    await jest.advanceTimersByTimeAsync(2000);
+    expect(denied).toHaveBeenCalledTimes(1);
+    expect(controller.history).toHaveBeenCalledTimes(3);
+    expect(session.authorize).toHaveBeenCalledTimes(4);
+  } finally {
+    subscription.unsubscribe();
+    jest.useRealTimers();
+  }
+});
 
 const accounts = [];
 let app, db, owner, outsider, base, project, environment;
@@ -138,6 +175,12 @@ test('pins a deployment, isolates its snapshot, blocks duplicates and cancels qu
     expect(history.body[0]).toMatchObject(fixture);
     expect(history.body[0]).not.toHaveProperty('secrets');
     expect(history.text).not.toContain(value);
+    const overview = await owner.client.get(`${base}/overview`).expect(200);
+    expect(overview.body.active[0].id).toBe(body.id);
+    expect(overview.body.recent[0]).not.toHaveProperty('runtimeLog');
+    expect(overview.text).not.toContain(value);
+    await outsider.client.get(`${base}/overview`).expect(404);
+    await outsider.client.get(`${path}/stream`).expect(404);
     await outsider.client.get(path).expect(404);
     await send('post', `${path}/${body.id}/stop`, {}, outsider).expect(404);
     await send('post', `${path}/${body.id}/stop`, {}).expect(202);

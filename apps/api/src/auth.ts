@@ -32,6 +32,10 @@ export class SessionGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext) {
     const request = context.switchToHttp().getRequest<AuthRequest>();
+    return this.authorize(request);
+  }
+
+  async authorize(request: AuthRequest) {
     const token = request.cookies[cookie];
     if (typeof token !== 'string') throw new UnauthorizedException();
     const session = await this.db.session.findUnique({ where: { digest: digest(token) } });
