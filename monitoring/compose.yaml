@@ -1,0 +1,34 @@
+name: deploydeck-monitoring
+services:
+  exporter:
+    image: prom/node-exporter:v1.9.1
+    command: [--collector.disable-defaults, --collector.textfile, --collector.textfile.directory=/metrics, --web.disable-exporter-metrics]
+    volumes:
+      - ../.metrics:/metrics:ro
+    read_only: true
+    cap_drop: [ALL]
+    restart: unless-stopped
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    command: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.path=/prometheus, --storage.tsdb.retention.time=15d]
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus:/prometheus
+    ports: ['127.0.0.1:59090:9090']
+    restart: unless-stopped
+  grafana:
+    image: grafana/grafana:12.1.1
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set a unique Grafana admin password}
+      GF_USERS_ALLOW_SIGN_UP: 'false'
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+      GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
+    volumes:
+      - ./provisioning:/etc/grafana/provisioning:ro
+      - ./dashboards:/var/lib/deploydeck:ro
+      - grafana:/var/lib/grafana
+    ports: ['127.0.0.1:53000:3000']
+    restart: unless-stopped
+volumes:
+  prometheus:
+  grafana:

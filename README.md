@@ -1,6 +1,6 @@
 # DeployDeck
 
-Self-hosted application management, currently at **Phase 5: dashboard**. Create projects, connect public GitHub branches, configure environments and run approved single-file applications locally.
+Self-hosted application management, currently at **Phase 6: operational readiness**. Create projects, connect public GitHub branches, configure environments and run approved single-file applications locally. See the [operations guide](OPERATIONS.md) for supervised services, TLS, monitoring, backups and limitations. This is not a public multi-tenant sandbox.
 
 ## Local development
 
@@ -66,6 +66,9 @@ Relative to `/api/workspaces/:workspaceId/projects/:projectId/environments/:envi
 
 ## Verification
 
+- `npm run lint` runs ESLint over the TypeScript applications, tests and startup scripts.
+- Stop the dev servers and worker first. Run `npx playwright install chromium --only-shell` once, then `npm run test:e2e`. Use an isolated migrated development database, local example origin, and a valid `VARIABLE_KEY`. Playwright starts its own servers, exercises the browser against the real API and injects a failed deployment fixture without running repository code. It removes its temporary workspace and account.
+- [GitHub Actions](.github/workflows/verify.yml) runs lint, builds, database tests and Chromium on pushes and pull requests using disposable PostgreSQL. It does not deploy, connect to GitHub repositories or require deployment secrets.
 - `npm run build` compiles the Nest API and type-checks and bundles React.
 - Stop the worker before `npm test` so it cannot consume queued test fixtures. Jest and Supertest use the migrated **development** database. Tests create random accounts and remove their fixtures. Never point them at production.
 - `npx prisma migrate status` checks the database against checked-in migrations.

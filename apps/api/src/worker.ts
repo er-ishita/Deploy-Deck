@@ -1,9 +1,11 @@
 import { PrismaClient } from '@prisma/client';
+import { log, publisher } from './telemetry';
 import { Queue, Worker } from 'bullmq';
 import { setTimeout as delay } from 'node:timers/promises';
 import { approved, build, cleanup, inspect, probe, Release, RunnerError, sample, start } from './runner';
 
 const db = new PrismaClient();
+const publish = publisher('worker', db);
 const connection = { host: '127.0.0.1', port: 56379 };
 const queue = new Queue('deploydeck', { connection });
 let stopping = false;
@@ -16,6 +18,7 @@ async function finish(id: string, status: 'FAILED' | 'STOPPED', message: string,
     } }),
     db.deploymentSecret.deleteMany({ where: { deploymentId: id, deployment: { readyAt: null } } }),
   ]);
+  log('worker', 'deployment.finished', { id, status }, status === 'FAILED' ? 'error' : 'info');
 }
 
 async function deploy(id: string) {
@@ -30,6 +33,7 @@ async function deploy(id: string) {
     return;
   }
   const release = await db.deployment.findUniqueOrThrow({ where: { id }, include: { secrets: true } });
+  log('worker', 'deployment.building', { id });
   await db.build.create({ data: { deploymentId: id } });
   let phase = 'Clone or image build';
   try {
@@ -50,6 +54,7 @@ async function deploy(id: string) {
             data: { stopRequested: true } }),
           db.deployment.update({ where: { id }, data: { status: 'RUNNING', readyAt, checkedAt: readyAt } }),
         ]);
+        log('worker', 'deployment.ready', { id });
         return;
       }
       await delay(1000);
@@ -91,14 +96,14 @@ async function monitor(release: Release) {
 
 const worker = new Worker('deploydeck', job => deploy(job.id!), { connection, concurrency: 1, autorun: false });
 let lastError = 0;
-function report(error: Error) {
+function report() {
   if (Date.now() - lastError < 10000) return;
   lastError = Date.now();
-  console.error('Queue error:', error.message);
+  log('worker', 'queue.error', {}, 'error');
 }
 worker.on('error', report);
 queue.on('error', report);
-worker.on('failed', job => console.error('Deployment job interrupted:', job?.id));
+worker.on('failed', job => log('worker', 'job.interrupted', { id: job?.id ?? 'unknown' }, 'error'));
 
 async function collectMetrics() {
   const running = await db.deployment.findMany({ where: { status: 'RUNNING', stopRequested: false }, select: { id: true } });
@@ -119,18 +124,18 @@ async function reconcile() {
   }
   const running = await db.deployment.findMany({ where: { status: 'RUNNING' }, include: { secrets: true } });
   for (const release of running) {
-    await monitor(release).catch(() => console.error('Could not inspect deployment:', release.id));
+    await monitor(release).catch(() => log('worker', 'deployment.inspect_failed', { id: release.id }, 'error'));
   }
 }
 
 async function main() {
   await queue.waitUntilReady();
   void worker.run().catch(report);
-  console.log('Deployment worker listening on deploydeck.');
+  log('worker', 'worker.ready');
   let sampling: Promise<void> | undefined;
   while (!stopping) {
-    await reconcile().catch(() => console.error('Reconciliation failed. Check PostgreSQL and Redis.'));
-    sampling ??= collectMetrics().catch(() => console.error('Container metrics unavailable.')).finally(() => { sampling = undefined; });
+    await reconcile().then(publish).catch(() => log('worker', 'reconcile.failed', {}, 'error'));
+    sampling ??= collectMetrics().catch(() => log('worker', 'metrics.unavailable', {}, 'error')).finally(() => { sampling = undefined; });
     await delay(4000);
   }
   await sampling;

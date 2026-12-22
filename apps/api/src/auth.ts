@@ -4,6 +4,7 @@ import {
   UnauthorizedException, UseGuards, NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { Throttle } from '@nestjs/throttler';
 import { IsEmail, IsString, Length, MaxLength } from 'class-validator';
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import type { Request, Response } from 'express';
@@ -49,7 +50,7 @@ export class SessionGuard implements CanActivate {
 export class AuthController {
   constructor(private readonly db: Database) {}
 
-  @Post('register')
+  @Post('register') @Throttle({ default: { limit: 8, ttl: 60000 } })
   async register(@Body() input: Credentials, @Res({ passthrough: true }) response: Response) {
     const salt = randomBytes(16).toString('hex');
     const key = await derive(input.password, salt);
@@ -74,7 +75,7 @@ export class AuthController {
     }
   }
 
-  @Post('login') @HttpCode(200)
+  @Post('login') @HttpCode(200) @Throttle({ default: { limit: 8, ttl: 60000 } })
   async login(@Body() input: Credentials, @Res({ passthrough: true }) response: Response) {
     const account = await this.db.user.findUnique({ where: { email: input.email.toLowerCase() } });
     const [salt, expected] = account?.passwordHash.split(':') ?? ['missing', '00'.repeat(64)];

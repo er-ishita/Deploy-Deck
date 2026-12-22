@@ -1,0 +1,36 @@
+{
+  "uid": "deploydeck",
+  "title": "DeployDeck / Operations",
+  "schemaVersion": 39,
+  "refresh": "15s",
+  "time": { "from": "now-3h", "to": "now" },
+  "panels": [
+    {
+      "id": 1, "title": "Service heartbeat age (seconds)", "type": "stat",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 7 },
+      "targets": [{ "refId": "A", "expr": "time() - deploydeck_heartbeat_seconds", "legendFormat": "{{service}}", "instant": true }],
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [{"color":"green","value":null},{"color":"red","value":45}] } } }
+    },
+    {
+      "id": 2, "title": "HTTP requests per second", "type": "timeseries",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 7 },
+      "targets": [{ "refId": "A", "expr": "rate(deploydeck_http_requests_total[2m])", "legendFormat": "{{class}}" }]
+    },
+    {
+      "id": 3, "title": "Deployments by state", "type": "timeseries",
+      "gridPos": { "x": 0, "y": 7, "w": 12, "h": 8 },
+      "targets": [{ "refId": "A", "expr": "deploydeck_deployments", "legendFormat": "{{status}}" }]
+    },
+    {
+      "id": 4, "title": "Running applications / CPU cores", "type": "timeseries",
+      "gridPos": { "x": 12, "y": 7, "w": 12, "h": 8 },
+      "targets": [{ "refId": "A", "expr": "deploydeck_cpu_cores", "legendFormat": "CPU cores" }]
+    },
+    {
+      "id": 5, "title": "Running applications / memory", "type": "timeseries",
+      "gridPos": { "x": 0, "y": 15, "w": 24, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "bytes" } },
+      "targets": [{ "refId": "A", "expr": "deploydeck_memory_bytes", "legendFormat": "Memory" }]
+    }
+  ]
+}

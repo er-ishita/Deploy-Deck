@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: DeployDeck
+    type: file
+    disableDeletion: true
+    options:
+      path: /var/lib/deploydeck
