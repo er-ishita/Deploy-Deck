@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Box, ChevronRight, GitBranch, KeyRound, Plus, Trash2 } from 'lucide-react';
 import { api } from './api';
 import { Deployments } from './deployments';
+import { Overview } from './overview';
 
 type Environment = { id: string; name: string; pushRuntime: string | null; variables: { key: string }[] };
 type Repository = { owner: string; name: string; branch: string };
@@ -26,6 +27,7 @@ function NameForm({ label, initial, save }: { label: string; initial?: string; s
 export function Projects({ projects, role, base, busy, perform, update }: Props) {
   const [selected, select] = useState('');
   const [creating, create] = useState(false);
+  const [environmentId, setEnvironmentId] = useState('');
   const [renaming, rename] = useState(false);
   const project = projects.find(item => item.id === selected);
   const canEdit = role !== 'VIEWER';
@@ -36,13 +38,19 @@ export function Projects({ projects, role, base, busy, perform, update }: Props)
     done?.(result?.id);
   });
   const path = `${base}/${selected}`;
+  function open(id: string, environment = '') {
+    select(id);
+    setEnvironmentId(environment);
+    rename(false);
+  }
   return <fieldset className="projects" disabled={busy} aria-busy={busy}>
+    <Overview base={base} count={projects.length} expanded={!project} open={open}>
     {!project ? <>
-      <div className="row between"><h2>Projects ({projects.length})</h2>
+      <div className="row between"><h2>Projects</h2>
         {canEdit && <button className="solid" onClick={() => create(!creating)}><Plus size={17} />{creating ? 'Cancel' : 'New project'}</button>}
       </div>
-      {creating && <NameForm label="Create project" save={name => change('POST', base, { name }, id => { create(false); select(id); })} />}
-      {projects.map(item => <button className="project" key={item.id} onClick={() => select(item.id)}>
+      {creating && <NameForm label="Create project" save={name => change('POST', base, { name }, id => { create(false); open(id); })} />}
+      {projects.map(item => <button className="project" key={item.id} onClick={() => open(item.id)}>
         <Box /><span>{item.name}<span>{item.repository ? `${item.repository.owner}/${item.repository.name} / ${item.repository.branch}` : 'No repository connected'}</span></span>
         <span>{item.environments.length} environments</span><ChevronRight />
       </button>)}
@@ -52,9 +60,9 @@ export function Projects({ projects, role, base, busy, perform, update }: Props)
       <button onClick={() => { select(''); rename(false); }}>All projects</button>
       <div className="row"><h2>{project.name}</h2>{canEdit && <button onClick={() => rename(!renaming)}>{renaming ? 'Cancel' : 'Rename'}</button>}</div>
       {renaming && <NameForm label="Save name" initial={project.name} save={name => change('PATCH', path, { name }, () => rename(false))} />}
-      <div className="panels">
+      <div className="panels" key={project.id}>
         <Source repository={project.repository} path={path} {...{ change, perform, canEdit, owner }} />
-        <Environments environments={project.environments} connected={!!project.repository} path={`${path}/environments`} {...{ change, canEdit, owner }} />
+        <Environments environments={project.environments} selected={environmentId} select={setEnvironmentId} connected={!!project.repository} path={`${path}/environments`} {...{ change, canEdit, owner }} />
       </div>
       {owner && <button className="danger" onClick={() => {
         if (confirm(`Delete ${project.name} and all its environments and variables permanently?`)) {
@@ -62,6 +70,7 @@ export function Projects({ projects, role, base, busy, perform, update }: Props)
         }
       }}><Trash2 size={16} />Delete project</button>}
     </>}
+    </Overview>
   </fieldset>;
 }
 
@@ -101,8 +110,9 @@ function Source({ repository, path, change, perform, canEdit, owner }: Panel & {
   </div>;
 }
 
-function Environments({ environments, path, change, canEdit, owner, connected }: Panel & { environments: Environment[]; connected: boolean }) {
-  const [selected, select] = useState('');
+function Environments({ environments, path, change, canEdit, owner, connected, selected, select }: Panel & {
+  environments: Environment[]; connected: boolean; selected: string; select: (id: string) => void;
+}) {
   const [adding, add] = useState(false);
   const current = environments.find(item => item.id === selected) ?? environments[0];
   const target = `${path}/${current?.id}`;
@@ -131,6 +141,7 @@ function Environments({ environments, path, change, canEdit, owner, connected }:
         </select>
       </>}
       <Deployments key={`deploy-${current.id}`} path={`${target}/deployments`} canEdit={canEdit} connected={connected} />
+      <h3><KeyRound size={18} />Variables ({current.variables.length})</h3>
       <p>Values are encrypted and cannot be viewed after saving.</p>
       {current.variables.map(({ key }) => <div className="row between variable" key={key}><code>{key}</code>
         {owner && <button className="danger" aria-label={`Remove ${key}`} onClick={() => {

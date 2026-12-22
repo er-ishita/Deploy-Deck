@@ -1,6 +1,6 @@
 # DeployDeck
 
-Self-hosted application management, currently at **Phase 4: infrastructure**. Create projects, connect public GitHub branches, configure environments and run approved single-file applications locally.
+Self-hosted application management, currently at **Phase 5: dashboard**. Create projects, connect public GitHub branches, configure environments and run approved single-file applications locally.
 
 ## Local development
 
@@ -45,12 +45,21 @@ Set a long, random `GITHUB_WEBHOOK_SECRET` in `.env` and restart the API. This i
 
 The API verifies `X-Hub-Signature-256` against the raw payload, matches the connected repository and branch, and deduplicates identical deliveries per environment. The default JSON body limit is 100 KiB. Redeliver busy (409) or throttled (429) requests after waiting. Each SHA still requires worker approval. If an unapproved push failed, review it, update approvals, restart the worker and deploy manually.
 
+## Dashboard and monitoring
+
+The workspace refreshes every ten seconds. It counts healthy apps and pending releases and lists the ten newest deployment attempts. Select a row to open its environment. Failed attempts in this list trigger dismissible in-app alerts while the console is open. Dismissals last until the dashboard unmounts; no email or external notifications are sent.
+
+Open an environment to inspect deployment history and manage encrypted variables. Expand a release, switch between build and runtime output, filter lines or pause the view without stopping the app. Logs are bounded snapshots, not an archival stream. The worker captures Docker build progress and refreshes runtime logs during reconciliation. The API checks for changes every two seconds over server-sent events, revalidating the session and project access. Disable response buffering for event streams behind an additional proxy. On connection errors the console falls back to polling; use Refresh deployments to reconnect.
+
+The worker samples running containers with a batched Docker stats call independently of health checks. CPU is a percentage of one core (50% corresponds to the 0.5-core limit). Memory is shown in MiB against the 256 MiB limit. Only the latest sample is stored; the dashboard marks samples older than 30 seconds unavailable rather than reporting zero. The API never contacts Docker.
+
 ### Deployment API
 
 Relative to `/api/workspaces/:workspaceId/projects/:projectId/environments/:environmentId/deployments`:
 
 - `POST /` with `{ "runtime": "static" }` or `{ "runtime": "node" }` returns 202 and a pinned deployment. One candidate may build alongside the live release (409 if already pending).
 - `GET /` returns the latest 15 records plus older running releases with bounded logs, readiness, last check time and failure count. Viewers have read access. Runtime capture uses the last 80 lines and retains up to 8192 characters per log.
+- `GET /stream` sends ordered `ids` and `changed` records, including nullable `cpuPercent`, `memoryMiB` and `sampledAt`. The initial event includes all visible records; heartbeats can have an empty `changed` list.
 - `PUT /push` with `{ "runtime": "static" }`, `node` or `off` configures automatic deployment.
 - `POST /:id/rollback` rebuilds a previously healthy stopped or failed release from its original SHA and encrypted snapshot. The commit must still be available from GitHub and approved. Base image tags may change; this is not byte-identical image restoration.
 - `POST /:id/stop` with `{}` returns 202 for cancellation or a stop request. Developers and owners can start and stop workloads.
@@ -76,6 +85,7 @@ Use the session cookie from registration or login. Send the configured `Origin` 
 | Method | Path | Request / result |
 | --- | --- | --- |
 | GET | `/` | Projects, connected repositories, environments and variable names only |
+| GET | `/overview` | Active and ten most recent deployments with project and environment labels, without logs or variables |
 | POST | `/` | `{ "name": "web-app" }`; creates development, staging and production |
 | PATCH / DELETE | `/:projectId` | Rename with `{ "name": "new-name" }` or delete with children |
 | POST | `/:projectId/branches` | `{ "owner": "octocat", "name": "Hello-World", "page": 1 }`; returns `branches` and `more` |
