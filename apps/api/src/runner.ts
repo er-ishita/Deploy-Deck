@@ -43,6 +43,26 @@ function name(id: string) {
   return `deploydeck-${id}`;
 }
 
+export async function readEntry(git: (args: string[]) => Promise<{ stdout: string }>, node: boolean) {
+  const entry = node ? 'server.js' : 'index.html';
+  const listing = await git(['--git-dir=repo', 'ls-tree', 'FETCH_HEAD', '--', entry]);
+  if (!listing.stdout) {
+    const requirement = node ? 'Node requires a standalone server.js using built-in modules.' :
+      'Static requires a standalone index.html. Nested frontends and projects requiring a build are not supported.';
+    throw new RunnerError(`Missing ${entry} at the repository root. ${requirement}`);
+  }
+  if (!/^100(644|755) blob /.test(listing.stdout)) throw new RunnerError(`Root ${entry} must be a regular file.`);
+  try {
+    const file = await git(['--git-dir=repo', 'show', `FETCH_HEAD:${entry}`]);
+    return { entry, content: file.stdout };
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+      throw new RunnerError(`Root ${entry} exceeds the 2 MiB limit.`);
+    }
+    throw new RunnerError(`Git could not read root ${entry}. Check repository access and connectivity.`);
+  }
+}
+
 export async function build(release: Release, progress?: (log: string) => Promise<void>) {
   if (!approved(release)) throw new RunnerError('Source not approved. Ask the operator to review this commit and runtime.');
   const folder = await mkdtemp(join(tmpdir(), 'deploydeck-build-'));
@@ -61,13 +81,10 @@ export async function build(release: Release, progress?: (log: string) => Promis
     const head = await git(['--git-dir=repo', 'rev-parse', 'FETCH_HEAD']);
     if (head.stdout.trim() !== release.commitSha) throw new RunnerError('Branch moved. Queue a new deployment.');
     const node = release.runtime === 'node';
-    const entry = node ? 'server.js' : 'index.html';
-    const file = await git(['--git-dir=repo', 'show', `FETCH_HEAD:${entry}`]).catch(() => {
-      throw new RunnerError(`Cannot read root ${entry} (2 MiB limit).`);
-    });
+    const { entry, content } = await readEntry(git, node);
     const context = join(folder, 'context');
     await mkdir(context);
-    await writeFile(join(context, entry), file.stdout);
+    await writeFile(join(context, entry), content);
     const base = node ? 'node:24-alpine' : 'busybox:1.37';
     const command = node ? ['node', 'server.js'] : ['httpd', '-f', '-v', '-p', '8080'];
     await writeFile(join(context, 'Dockerfile'), [
