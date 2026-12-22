@@ -1,6 +1,6 @@
 # DeployDeck
 
-Self-hosted application management, currently at **Phase 3: deployment engine**. Create projects, connect public GitHub branches, configure environments and run approved single-file applications locally.
+Self-hosted application management, currently at **Phase 4: infrastructure**. Create projects, connect public GitHub branches, configure environments and run approved single-file applications locally.
 
 ## Local development
 
@@ -27,24 +27,32 @@ The example credentials are local only. Before initializing a new volume with a 
 
 ## Run the deployment worker
 
-For upgrades, stop the old processes, keep the existing `.env`, and run the setup commands from `npm ci` through `npm run dev`. Compose starts PostgreSQL and Redis (loopback 56379). Stop both with `docker compose down` only after stopping your deployments and worker.
+Before upgrading, stop Phase 3 deployments in the console and wait for cleanup. Stop the old processes, keep the existing `.env`, and run the setup commands from `npm ci` through `npm run dev`. Compose starts PostgreSQL, Redis (loopback 56379) and Nginx (loopback 5187). Run `docker compose down` only after stopping deployments and the worker.
 
 1. Connect a public repository, select an environment and pick a runtime. Static packages only root `index.html`; Node packages only root `server.js`, with built-in modules only. The entry file must be UTF-8 and at most 2 MiB. Node must listen on `0.0.0.0:8080`. No package installation, repository Dockerfiles, other files or build scripts are supported.
 2. Review the exact commit and runtime. Set `APPROVED_SOURCES` in `.env` to a comma-separated list of `owner/repo@<full-40-character-commit-sha>:static` or `owner/repo@<full-40-character-commit-sha>:node`. Do not include angle brackets. Empty means deny all. Approval is global to the worker, not scoped to a user. Review each new revision before adding it.
 3. In a separate terminal on the same machine, run `npm run worker` with Git and Docker available. Run only one worker. Restart it after changing approvals. The API never needs Docker access.
 4. Click **Deploy**. The API resolves the branch head and saves a queued record. The worker submits IDs to BullMQ, verifies approval, checks the clone matches the pinned SHA, and builds from a fixed template. A moved branch requires a new request. When no worker is running, requests remain queued. An unapproved attempt fails and shows the source identifier in history.
-5. Open the loopback link when running. The console polls every five seconds while active. **Running** means Docker reports a running process, not HTTP readiness. Cancel queued work or stop a running container before redeploying or deleting its environment. Stopping the worker alone does not stop containers.
+5. Open `http://<deployment-id>.localhost:5187` from the console. Each release gets a new URL. The worker checks `GET /` through Nginx (2xx/3xx, two-second timeout, ten startup attempts). A replacement retires the old container only after passing readiness. The worker checks running apps on each reconciliation cycle and removes them after three consecutive failed HTTP checks or process exit. A refused proxy connection leaves health stale instead. Stop workloads before deleting an environment. Stopping the worker alone does not stop containers.
 
-Node deployments snapshot encrypted environment values at submission. Only single-line values are supported. `PORT`, `PATH`, `NODE_OPTIONS`, `NODE_PATH` and names starting with `LD_` are reserved. Static deployments do not receive variables. The worker passes values at runtime, not during the build. Docker administrators and the application can read them. Exact-value masking in captured logs cannot protect transformed values; never log secrets. Snapshots are removed on stop or failure.
+Node deployments snapshot encrypted environment values at submission. Only single-line values are supported. `PORT`, `PATH`, `NODE_OPTIONS`, `NODE_PATH` and names starting with `LD_` are reserved. Static deployments do not receive variables. The worker passes values at runtime, not during the build. Docker administrators and the application can read them. Exact-value masking in captured logs cannot protect transformed values; never log secrets. Releases that passed readiness retain encrypted snapshots until their environment is deleted. Rollback restores old values even if subsequently edited or deleted; revoke compromised credentials at their issuer.
 
-**Trust boundary:** use a dedicated development Docker host with trusted sources and users only. The worker has privileged access to the daemon. Applications run as non-root with read-only filesystems, dropped capabilities, 0.5 CPU, 256 MiB memory and 64 PIDs. Only a random loopback port is published. Outbound networking is not isolated, and these controls are not a sandbox for hostile code. Build cache may remain on the host. No public routing, rollback or health probes yet.
+**Trust boundary:** use a dedicated development Docker host with trusted sources and users only. The worker has privileged access to the daemon. Applications run as non-root with read-only filesystems, dropped capabilities, 0.5 CPU, 256 MiB memory and 64 PIDs. Apps publish no host ports. They share a network with Nginx and each other, separate from PostgreSQL and Redis. Outbound networking is not isolated, and these controls are not a sandbox for hostile code. Build cache may remain on the host. No public app routing or TLS.
+
+### GitHub push deployments
+
+Set a long, random `GITHUB_WEBHOOK_SECRET` in `.env` and restart the API. This is a single operator-controlled secret for the installation; do not share it with tenants. Forward **only** `POST /api/hooks/github` through a trusted HTTPS endpoint to Nest. GitHub cannot reach localhost directly. Configure a repository webhook for push events with JSON and the same secret. Select a push runtime per environment. Saving or disconnecting the repository resets this setting.
+
+The API verifies `X-Hub-Signature-256` against the raw payload, matches the connected repository and branch, and deduplicates identical deliveries per environment. The default JSON body limit is 100 KiB. Redeliver busy (409) or throttled (429) requests after waiting. Each SHA still requires worker approval. If an unapproved push failed, review it, update approvals, restart the worker and deploy manually.
 
 ### Deployment API
 
 Relative to `/api/workspaces/:workspaceId/projects/:projectId/environments/:environmentId/deployments`:
 
-- `POST /` with `{ "runtime": "static" }` or `{ "runtime": "node" }` returns 202 and a pinned deployment. Only one active deployment per environment is allowed (409 otherwise).
-- `GET /` returns the latest 15 records with bounded build and runtime logs, status and local port. Viewers have read access. Runtime capture uses the last 80 lines and retains up to 8192 characters per log.
+- `POST /` with `{ "runtime": "static" }` or `{ "runtime": "node" }` returns 202 and a pinned deployment. One candidate may build alongside the live release (409 if already pending).
+- `GET /` returns the latest 15 records plus older running releases with bounded logs, readiness, last check time and failure count. Viewers have read access. Runtime capture uses the last 80 lines and retains up to 8192 characters per log.
+- `PUT /push` with `{ "runtime": "static" }`, `node` or `off` configures automatic deployment.
+- `POST /:id/rollback` rebuilds a previously healthy stopped or failed release from its original SHA and encrypted snapshot. The commit must still be available from GitHub and approved. Base image tags may change; this is not byte-identical image restoration.
 - `POST /:id/stop` with `{}` returns 202 for cancellation or a stop request. Developers and owners can start and stop workloads.
 
 ## Verification
@@ -58,7 +66,7 @@ Relative to `/api/workspaces/:workspaceId/projects/:projectId/environments/:envi
 
 - [API](apps/api/src): registration creates the user, owner membership, workspace, audit event and session in a transaction. Passwords use salted scrypt. Only a digest of the seven-day session token is stored. The HTTP-only cookie is restricted to `/api` and requires HTTPS in production mode. Logout revokes it server-side.
 - [Web](apps/web/src): same-origin login and project management for the first membership. There is no team management yet.
-- [Schema](prisma/schema.prisma): PostgreSQL is the source of truth for queued work, build results and deployment state. A partial unique index in the deployment migration enforces one active release per environment.
+- [Schema](prisma/schema.prisma): PostgreSQL is the source of truth for queued work, build results and deployment state. Partial unique indexes enforce one candidate and one non-retiring live release per environment.
 - [Worker](apps/api/src/worker.ts): reconciles pending and running work independently of Nest. The [runner](apps/api/src/runner.ts) owns Git and Docker operations. The management API must never execute repositories or mount the Docker socket.
 
 ## Project API
@@ -79,4 +87,4 @@ Use the session cookie from registration or login. Send the configured `Origin` 
 
 Viewers can read the project list. Developers can create and update; only owners can delete or disconnect. Project and environment names are unique within their parent, 1-63 characters, starting with an alphanumeric character. Variable names use letters, digits and underscores, cannot begin with a digit and are limited to 128 characters. Values accept 1-16384 characters without NUL. AES-256-GCM binds each value to the environment ID and key. Values are never returned by the API.
 
-The console accepts `owner/name` or a GitHub HTTPS repository URL. The API uses unauthenticated public GitHub requests, 100 branches per page, and rechecks the selected branch on save. Private repositories, OAuth, cloning and webhooks are not supported. GitHub may rate-limit requests from the same server. Responses include 400 for invalid input or an unknown public branch/repository, 401 for missing sessions, 403 for denied writes, 404 for inaccessible resources, 409 for duplicate names, 429 for local throttling and 502/503 for upstream or configuration errors.
+The console accepts `owner/name` or a GitHub HTTPS repository URL. The API uses unauthenticated public GitHub requests, 100 branches per page, and rechecks the selected branch on save. Private repositories and OAuth are not supported. GitHub may rate-limit requests from the same server. Responses include 400 for invalid input or an unknown public branch/repository, 401 for missing sessions, 403 for denied writes, 404 for inaccessible resources, 409 for duplicate names, 429 for local throttling and 502/503 for upstream or configuration errors.

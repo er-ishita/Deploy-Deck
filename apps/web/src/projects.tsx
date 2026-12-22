@@ -3,7 +3,7 @@ import { Box, ChevronRight, GitBranch, KeyRound, Plus, Trash2 } from 'lucide-rea
 import { api } from './api';
 import { Deployments } from './deployments';
 
-type Environment = { id: string; name: string; variables: { key: string }[] };
+type Environment = { id: string; name: string; pushRuntime: string | null; variables: { key: string }[] };
 type Repository = { owner: string; name: string; branch: string };
 export type Project = { id: string; name: string; repository: Repository | null; environments: Environment[] };
 type Props = {
@@ -123,6 +123,13 @@ function Environments({ environments, path, change, canEdit, owner, connected }:
       <select id="environment" value={current.id} onChange={event => select(event.target.value)}>
         {environments.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
       </select>
+      {connected && <>
+        <label htmlFor="push-runtime">Deploy on GitHub push</label>
+        <select id="push-runtime" disabled={!canEdit} value={current.pushRuntime ?? 'off'}
+          onChange={event => change('PUT', `${target}/deployments/push`, { runtime: event.target.value })}>
+          <option value="off">Off</option><option value="static">Static / index.html</option><option value="node">Node.js / server.js</option>
+        </select>
+      </>}
       <Deployments key={`deploy-${current.id}`} path={`${target}/deployments`} canEdit={canEdit} connected={connected} />
       <p>Values are encrypted and cannot be viewed after saving.</p>
       {current.variables.map(({ key }) => <div className="row between variable" key={key}><code>{key}</code>
