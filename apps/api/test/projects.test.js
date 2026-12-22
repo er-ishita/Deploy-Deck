@@ -1,4 +1,4 @@
-const { randomUUID, randomBytes, createDecipheriv } = require('node:crypto');
+const { randomUUID, randomBytes, createDecipheriv, createHmac } = require('node:crypto');
 const request = require('supertest');
 const { createApp } = require('../dist/app');
 const { Database } = require('../dist/database');
@@ -143,5 +143,42 @@ test('pins a deployment, isolates its snapshot, blocks duplicates and cancels qu
     await send('post', `${path}/${body.id}/stop`, {}).expect(202);
     expect(await db.deploymentSecret.count(filter)).toBe(0);
     expect((await owner.client.get(path)).body[0].status).toBe('STOPPED');
+    await send('post', `${path}/${body.id}/rollback`, {}).expect(404);
   } finally { fetchMock.mockRestore(); }
+});
+
+test('verifies signed pushes, deduplicates retries and restores a healthy snapshot alongside a live release', async () => {
+  const secret = randomUUID();
+  process.env.GITHUB_WEBHOOK_SECRET = secret;
+  const path = `${environment}/deployments`;
+  const environmentId = environment.split('/').pop();
+  const repo = { owner: 'octocat', name: randomUUID(), branch: 'main' };
+  const projectId = project.split('/').pop();
+  await db.repository.upsert({ where: { projectId }, create: { projectId, ...repo }, update: repo });
+  const payload = { repository: { full_name: `${repo.owner}/${repo.name}` }, ref: 'refs/heads/main', after: 'cd'.repeat(20) };
+  function deliver(body, key = secret) {
+    const raw = JSON.stringify(body);
+    const signature = createHmac('sha256', key).update(raw).digest('hex');
+    return request(app.getHttpServer()).post('/api/hooks/github').type('json').set('X-GitHub-Event', 'push')
+      .set('X-Hub-Signature-256', `sha256=${signature}`).send(raw);
+  }
+  await deliver(payload, randomUUID()).expect(403);
+  await deliver(payload).expect(202, { queued: 0 });
+  await send('put', `${path}/push`, { runtime: 'node' }, outsider).expect(404);
+  await send('put', `${path}/push`, { runtime: 'node' }).expect(200);
+  await deliver({ ...payload, ref: 'refs/heads/other' }).expect(202, { queued: 0 });
+  await send('put', `${environment}/variables`, { key: 'VERSION', value: 'one' }).expect(200);
+  await deliver(payload).expect(202, { queued: 1 });
+  await deliver(payload).expect(202, { queued: 0 });
+  const prior = await db.deployment.findFirstOrThrow({ where: { environmentId, status: 'QUEUED' }, include: { secrets: true } });
+  await db.deployment.update({ where: { id: prior.id }, data: { readyAt: new Date(), status: 'STOPPED' } });
+  await send('put', `${environment}/variables`, { key: 'VERSION', value: 'two' }).expect(200);
+  await db.deployment.create({ data: { environmentId, status: 'RUNNING', commitSha: 'ef'.repeat(20) } });
+  await send('post', `${path}/${prior.id}/rollback`, {}, outsider).expect(404);
+  const { body } = await send('post', `${path}/${prior.id}/rollback`, {}).expect(202);
+  expect(body.commitSha).toBe(payload.after);
+  const restored = await db.deploymentSecret.findFirstOrThrow({ where: { deploymentId: body.id, key: 'VERSION' } });
+  expect(restored.ciphertext).toEqual(prior.secrets[0].ciphertext);
+  await send('delete', `${project}/repository`).expect(204);
+  expect((await db.environment.findUniqueOrThrow({ where: { id: environmentId } })).pushRuntime).toBeNull();
 });

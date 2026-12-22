@@ -1,5 +1,17 @@
 name: deploydeck
 services:
+  proxy:
+    image: nginx:alpine
+    ports:
+      - '127.0.0.1:5187:80'
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks: [apps]
+    healthcheck:
+      test: [CMD, nginx, -t]
+      interval: 5s
+      timeout: 3s
+      retries: 10
   redis:
     image: redis:7-alpine
     command: [redis-server, --appendonly, 'yes', --maxmemory-policy, noeviction]
@@ -27,6 +39,9 @@ services:
       interval: 3s
       timeout: 3s
       retries: 15
+networks:
+  apps:
+    name: deploydeck-apps
 volumes:
   redis:
   postgres:

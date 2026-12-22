@@ -121,7 +121,7 @@ export class WorkspaceController {
       select: { projects: { select: {
         id: true, name: true, repository: true,
         environments: { orderBy: { name: 'asc' }, select: {
-          id: true, name: true, variables: { select: { key: true }, orderBy: { key: 'asc' } },
+          id: true, name: true, pushRuntime: true, variables: { select: { key: true }, orderBy: { key: 'asc' } },
         } },
       }, orderBy: { name: 'asc' } } },
     });

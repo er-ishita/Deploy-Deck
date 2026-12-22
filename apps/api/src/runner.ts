@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { createDecipheriv } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { get } from 'node:http';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -52,13 +53,16 @@ export async function build(release: Release) {
         GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(folder, 'empty-config'), GIT_ALLOW_PROTOCOL: 'https' },
     });
     const url = `https://github.com/${release.source}.git`;
-    await git(['-c', 'http.followRedirects=false', 'clone', '--bare', '--no-tags', '--depth=1',
-      '--filter=blob:none', `--branch=${release.branch}`, '--', url, 'repo']);
-    const head = await git(['--git-dir=repo', 'rev-parse', 'HEAD']);
+    await git(['init', '--bare', 'repo']);
+    await git(['--git-dir=repo', 'remote', 'add', 'origin', url]);
+    await git(['--git-dir=repo', 'config', 'http.followRedirects', 'false']);
+    const revision = release.rollbackOf ? release.commitSha : `refs/heads/${release.branch}`;
+    await git(['--git-dir=repo', 'fetch', '--filter=blob:none', '--no-tags', '--depth=1', 'origin', revision]);
+    const head = await git(['--git-dir=repo', 'rev-parse', 'FETCH_HEAD']);
     if (head.stdout.trim() !== release.commitSha) throw new RunnerError('Branch moved. Queue a new deployment.');
     const node = release.runtime === 'node';
     const entry = node ? 'server.js' : 'index.html';
-    const file = await git(['--git-dir=repo', 'show', `HEAD:${entry}`]).catch(() => {
+    const file = await git(['--git-dir=repo', 'show', `FETCH_HEAD:${entry}`]).catch(() => {
       throw new RunnerError(`Cannot read root ${entry} (2 MiB limit).`);
     });
     const context = join(folder, 'context');
@@ -88,14 +92,23 @@ export async function start(release: Release, digest: string) {
       '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--user=65532:65532',
       '--cpus=0.5', '--memory=256m', '--memory-swap=256m', '--pids-limit=64', '--tmpfs=/tmp:rw,noexec,nosuid,size=16m',
       '--log-driver=local', '--log-opt=max-size=1m', '--log-opt=max-file=2', '--env-file', file,
-      '--env=PORT=8080', '-p', '127.0.0.1::8080', digest]);
-    const mapping = await docker(['port', image, '8080/tcp']);
-    const port = Number(mapping.stdout.trim().match(/^127\.0\.0\.1:(\d+)$/)?.[1]);
-    if (!port) throw new RunnerError('No loopback port assigned.');
-    return port;
+      '--env=PORT=8080', '--network=deploydeck-apps', digest]);
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
+}
+
+export function probe(id: string) {
+  return new Promise<boolean | null>(resolve => {
+    const request = get('http://127.0.0.1:5187/', {
+      headers: { host: `${id}.localhost:5187` }, signal: AbortSignal.timeout(2000),
+    }, response => {
+      const status = response.statusCode ?? 0;
+      resolve(status >= 200 && status < 400);
+      response.destroy();
+    });
+    request.on('error', error => resolve('code' in error && error.code === 'ECONNREFUSED' ? null : false));
+  });
 }
 
 export async function inspect(release: Release) {

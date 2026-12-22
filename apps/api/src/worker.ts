@@ -1,7 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import { Queue, Worker } from 'bullmq';
 import { setTimeout as delay } from 'node:timers/promises';
-import { approved, build, cleanup, inspect, Release, RunnerError, start } from './runner';
+import { approved, build, cleanup, inspect, probe, Release, RunnerError, start } from './runner';
 
 const db = new PrismaClient();
 const connection = { host: '127.0.0.1', port: 56379 };
@@ -9,10 +9,13 @@ const queue = new Queue('deploydeck', { connection });
 let stopping = false;
 
 async function finish(id: string, status: 'FAILED' | 'STOPPED', message: string, runtimeLog = '') {
-  await db.deployment.update({ where: { id }, data: {
-    status, port: null, stopRequested: false, secrets: { deleteMany: {} },
-    ...(status === 'FAILED' ? { buildLog: message } : {}), runtimeLog,
-  } });
+  await db.$transaction([
+    db.deployment.update({ where: { id }, data: {
+      status, port: null, stopRequested: false,
+      ...(status === 'FAILED' ? { buildLog: message } : {}), runtimeLog,
+    } }),
+    db.deploymentSecret.deleteMany({ where: { deploymentId: id, deployment: { readyAt: null } } }),
+  ]);
 }
 
 async function deploy(id: string) {
@@ -36,14 +39,22 @@ async function deploy(id: string) {
       build: { update: { succeeded: true, imageDigest: image.digest, finishedAt: new Date() } },
     } });
     phase = 'Container startup';
-    const port = await start(release, image.digest);
-    const state = await inspect(release);
-    if (!state.running) {
-      await cleanup(id);
-      await finish(id, 'FAILED', 'Container exited during startup.', state.log);
-      return;
+    await start(release, image.digest);
+    for (let attempt = 0; attempt < 10; attempt++) {
+      if (await probe(id)) {
+        const readyAt = new Date();
+        await db.$transaction([
+          db.deployment.updateMany({ where: { environmentId: release.environmentId, status: 'RUNNING' },
+            data: { stopRequested: true } }),
+          db.deployment.update({ where: { id }, data: { status: 'RUNNING', readyAt, checkedAt: readyAt } }),
+        ]);
+        return;
+      }
+      await delay(1000);
     }
-    await db.deployment.update({ where: { id }, data: { status: 'RUNNING', port, runtimeLog: state.log } });
+    const state = await inspect(release);
+    await cleanup(id);
+    await finish(id, 'FAILED', 'HTTP readiness failed. Check GET / on port 8080 and the proxy.', state.log);
   } catch (error) {
     const message = error instanceof RunnerError ? error.message : `${phase} failed. Check Git, Docker and runner configuration.`;
     await db.build.updateMany({ where: { deploymentId: id, finishedAt: null }, data: { succeeded: false, finishedAt: new Date() } });
@@ -62,8 +73,17 @@ async function monitor(release: Release) {
   if (!state.running) {
     await cleanup(release.id);
     await finish(release.id, 'FAILED', 'Container exited.', state.log);
-  } else if (state.log !== release.runtimeLog) {
-    await db.deployment.update({ where: { id: release.id }, data: { runtimeLog: state.log } });
+  } else {
+    const healthy = await probe(release.id);
+    if (healthy === null) return;
+    const failures = healthy ? 0 : release.failures + 1;
+    await db.deployment.update({ where: { id: release.id }, data: {
+      runtimeLog: state.log, checkedAt: new Date(), failures,
+    } });
+    if (failures >= 3) {
+      await cleanup(release.id);
+      await finish(release.id, 'FAILED', 'Three consecutive HTTP health checks failed.', state.log);
+    }
   }
 }
 

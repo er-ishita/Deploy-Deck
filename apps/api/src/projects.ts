@@ -68,6 +68,9 @@ export class ProjectController {
           if (active) throw new ConflictException('Stop active deployments before deleting.');
         }
         const result = await operation(db);
+        if (action.startsWith('repository.')) {
+          await db.environment.updateMany({ where: { projectId }, data: { pushRuntime: null } });
+        }
         await db.auditLog.create({ data: {
           actorId: request.userId, organizationId: workspaceId,
           action: `${action}:${projectId ?? (result as { id: string }).id}`,

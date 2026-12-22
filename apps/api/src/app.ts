@@ -9,7 +9,7 @@ import { AuthController, SessionGuard, WorkspaceController } from './auth';
 import { Database } from './database';
 import { ProjectController, ProjectGuard } from './projects';
 import { GitHub } from './github';
-import { DeploymentController } from './deployments';
+import { DeploymentController, PushController } from './deployments';
 
 @Controller()
 class HealthController {
@@ -24,7 +24,7 @@ class HealthController {
 
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60000, limit: 20 }])],
-  controllers: [AuthController, WorkspaceController, ProjectController, DeploymentController, HealthController],
+  controllers: [AuthController, WorkspaceController, ProjectController, DeploymentController, PushController, HealthController],
   providers: [Database, SessionGuard, ProjectGuard, GitHub, { provide: APP_GUARD, useClass: ThrottlerGuard }],
 })
 class AppModule {}
@@ -32,12 +32,13 @@ class AppModule {}
 export async function createApp() {
   const origin = process.env.WEB_ORIGIN;
   if (!origin) throw new Error('WEB_ORIGIN is required');
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { rawBody: true });
   app.setGlobalPrefix('api');
   app.use(helmet(), cookieParser());
   app.use((request: Request, response: Response, next: NextFunction) => {
     response.set('Cache-Control', 'no-store');
-    if (request.method !== 'GET' && request.get('origin') !== origin) {
+    const webhook = request.method === 'POST' && request.path === '/api/hooks/github';
+    if (!webhook && request.method !== 'GET' && request.get('origin') !== origin) {
       return response.sendStatus(403);
     }
     next();
