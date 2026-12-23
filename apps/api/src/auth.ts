@@ -25,7 +25,7 @@ function derive(password: string, salt: string) {
 const cookie = 'deploydeck_session';
 const lifetime = 7 * 24 * 60 * 60 * 1000;
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
-export type AuthRequest = Request & { userId: string };
+export type AuthRequest = Request & { userId: string; sessionDigest: string };
 
 @Injectable()
 export class SessionGuard implements CanActivate {
@@ -42,6 +42,7 @@ export class SessionGuard implements CanActivate {
     const session = await this.db.session.findUnique({ where: { digest: digest(token) } });
     if (!session || session.expiresAt <= new Date()) throw new UnauthorizedException();
     request.userId = session.userId;
+    request.sessionDigest = session.digest;
     return true;
   }
 }

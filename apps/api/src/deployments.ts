@@ -9,7 +9,7 @@ import { Prisma } from '@prisma/client';
 import { IsIn } from 'class-validator';
 import { SessionGuard } from './auth';
 import { Database } from './database';
-import { GitHub } from './github';
+import { accountRequired, GitHub } from './github';
 import { ProjectGuard, ScopedRequest } from './projects';
 import { Runtime, runtimes } from './runtimes';
 
@@ -62,6 +62,7 @@ export class PushController {
 
   @Post() @HttpCode(202)
   async receive(@Req() request: RawBodyRequest<Request>) {
+    if (accountRequired()) throw new ForbiddenException('Shared push hooks are disabled in linked-account mode.');
     const secret = process.env.GITHUB_WEBHOOK_SECRET;
     const signature = request.get('x-hub-signature-256') ?? '';
     if (!secret || !request.rawBody || !/^sha256=[a-f0-9]{64}$/.test(signature)) throw new ForbiddenException();
@@ -136,6 +137,7 @@ export class DeploymentController {
   async detect(@Req() request: ScopedRequest) {
     const repo = await this.db.repository.findUnique({ where: { projectId: request.params.projectId } });
     if (!repo) throw new ConflictException('Connect a repository first.');
+    await this.github.authorize(request.userId, repo);
     return this.github.detect(repo);
   }
 
@@ -144,6 +146,7 @@ export class DeploymentController {
     const { workspaceId, projectId, environmentId } = request.params;
     const repo = await this.db.repository.findUnique({ where: { projectId } });
     if (!repo) throw new ConflictException('Connect a repository first.');
+    await this.github.authorize(request.userId, repo);
     const commitSha = await this.github.commit(repo);
     const source = `${repo.owner}/${repo.name}`;
     return enqueue(this.db, workspaceId, request.userId, { environmentId, source, branch: repo.branch, commitSha, runtime: input.runtime });
@@ -157,6 +160,8 @@ export class DeploymentController {
     } });
     if (!prior) throw new NotFoundException('No previously healthy deployment found.');
     const { source, branch, commitSha, runtime, backendUrl } = prior;
+    const [owner, name] = source.split('/');
+    await this.github.authorize(request.userId, { owner, name });
     return enqueue(this.db, workspaceId, request.userId, { environmentId, source, branch, commitSha, runtime, backendUrl, rollbackOf: id });
   }
 
@@ -164,6 +169,7 @@ export class DeploymentController {
   async configure(@Req() request: ScopedRequest, @Body() input: PushInput) {
     const { workspaceId, environmentId, projectId } = request.params;
     const pushRuntime = input.runtime === 'off' ? null : input.runtime;
+    if (pushRuntime && accountRequired()) throw new ConflictException('Shared push hooks are disabled in linked-account mode.');
     if (pushRuntime && !process.env.GITHUB_WEBHOOK_SECRET) throw new ConflictException('Configure GITHUB_WEBHOOK_SECRET first.');
     if (pushRuntime && !await this.db.repository.findUnique({ where: { projectId } })) throw new ConflictException('Connect a repository first.');
     await this.db.$transaction([

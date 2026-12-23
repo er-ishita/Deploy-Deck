@@ -31,6 +31,7 @@ function Stack() {
 
 function App() {
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [github, setGithub] = useState<{ required: boolean; configured: boolean; login: string | null }>();
   const [projects, setProjects] = useState<Project[]>([]);
   const [register, setRegister] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -40,6 +41,7 @@ function App() {
   async function refresh() {
     const account: Profile | null = await api('auth/me');
     const workspace = account?.memberships[0]?.organization;
+    setGithub(account ? await api('github') : undefined);
     setProjects(workspace ? await api(`workspaces/${workspace.id}/projects`) : []);
     setProfile(account);
   }
@@ -52,7 +54,15 @@ function App() {
     finally { setBusy(false); }
   }
 
-  useEffect(() => { void perform(refresh); }, []);
+  useEffect(() => { void perform(async () => {
+    if (location.pathname !== '/github/callback') return refresh();
+    const params = new URLSearchParams(location.search);
+    history.replaceState(null, '', '/');
+    try {
+      if (!params.get('code')) throw new Error('GitHub connection cancelled.');
+      await api('github/callback', { state: params.get('state'), code: params.get('code') });
+    } finally { await refresh(); }
+  }); }, []);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -74,7 +84,19 @@ function App() {
       <section>
         <small>{membership?.role} / {profile.email}</small>
         <h1>{membership?.organization.name ?? 'No workspace assigned'}</h1>
+        {github?.required && <div className="row between">
+          {github.login ? <><span>GitHub ? @{github.login}</span>
+            <button disabled={busy} onClick={() => {
+              if (confirm('Disconnect GitHub? New deployments will require a linked account. Running apps will not stop.')) {
+                void perform(async () => { await api('github', undefined, 'DELETE'); await refresh(); });
+              }
+            }}>Disconnect GitHub</button></> : github.configured ?
+            <button className="solid" disabled={busy} onClick={() => perform(async () => {
+              location.assign((await api('github/start', {})).url);
+            })}>Connect GitHub</button> : <p>GitHub linking requires the operator to configure GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET.</p>}
+        </div>}
         {membership && <Projects projects={projects} role={membership.role} busy={busy}
+          key={github?.login ?? 'unlinked'} linkedMode={!!github?.required} login={github?.login}
           base={`workspaces/${membership.organization.id}/projects`} perform={perform}
           update={setProjects} />}
       </section>

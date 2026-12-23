@@ -25,6 +25,17 @@ On macOS/Linux use `cp .env.example .env` instead. Open **http://localhost:5186*
 
 The example credentials are local only. Before initializing a new volume with a different password, update both variables in `.env` and URL-encode the password in `DATABASE_URL`. Never commit `.env`. This development setup is not intended for public exposure.
 
+## Per-user GitHub accounts
+
+For a trusted group, set `GITHUB_ACCOUNT_REQUIRED=true` in the API environment. The default `false` keeps the original manual public repository form. Do not switch back to manual mode to resolve a login problem: doing so disables ownership checks and restores shared webhook handling.
+
+1. Register a dedicated GitHub OAuth App. For local development use homepage `http://localhost:5186` and callback `http://localhost:5186/github/callback`. For production use the exact HTTPS `WEB_ORIGIN` plus `/github/callback`. This is a dashboard route, not an API route. Serve the SPA fallback and avoid logging callback query strings.
+2. Put the app's `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` in the API environment only, never in frontend variables or repository settings. Run `npx prisma generate` with the API and worker stopped, then `npm run db:deploy`, rebuild and restart. Missing credentials prevent new connections, not a fallback to manual entry.
+3. Sign in to DeployDeck, click **Connect GitHub**, authorize, then open a project and browse your public repositories. Select a repository, load branches and save. Each DeployDeck user links their own GitHub account; disconnect before changing accounts. Disconnecting does not stop queued or running releases or revoke GitHub's OAuth grant. Revoke the grant on GitHub separately if needed.
+4. Review and approve each commit and runtime as described below. Linking is not execution approval. Shared push hooks are disabled in this mode, including previously configured hooks. Use manual deployments. Existing workspace roles still govern project access.
+
+The API binds a single-use ten-minute OAuth state and PKCE verifier to the current session in memory. Restarting the API cancels pending connections. It discards the token after reading the authenticated profile, storing only the unique numeric GitHub ID and display login. Public metadata requests use anonymous GitHub limits. Branch discovery, saving, detection, deployment and rollback check the current public repository owner ID, not a typed username. Only personal public repositories are supported, not private, organization or collaborator-only access. This does not sandbox untrusted tenants; keep the console behind a trusted gateway.
+
 ## Run the deployment worker
 
 Before upgrading, stop Phase 3 deployments in the console and wait for cleanup. Stop the old processes, keep the existing `.env`, and run the setup commands from `npm ci` through `npm run dev`. Compose starts PostgreSQL, Redis (loopback 56379) and Nginx (loopback 5187). Run `docker compose down` only after stopping deployments and the worker.

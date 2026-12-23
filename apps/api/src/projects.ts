@@ -134,12 +134,14 @@ export class ProjectController {
   }
 
   @Post(':projectId/branches') @HttpCode(200)
-  branches(@Body() input: RepositoryInput) {
+  async branches(@Req() request: ScopedRequest, @Body() input: RepositoryInput) {
+    await this.github.authorize(request.userId, input);
     return this.github.branches(input);
   }
 
   @Put(':projectId/repository')
   async connect(@Req() request: ScopedRequest, @Body() input: BranchInput) {
+    await this.github.authorize(request.userId, input);
     const { branches } = await this.github.branches(input);
     if (!branches.includes(input.branch)) throw new BadRequestException('Branch not found. Reload branches.');
     const { owner, name, branch } = input;

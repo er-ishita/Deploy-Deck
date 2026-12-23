@@ -63,6 +63,7 @@ function send(method, path, data, account = owner) {
 }
 
 beforeAll(async () => {
+  process.env.GITHUB_ACCOUNT_REQUIRED = 'false';
   app = await createApp();
   await app.init();
   db = app.get(Database);
@@ -140,6 +141,39 @@ test('encrypts and replaces values, returns keys only and removes variables and 
   const logs = await db.auditLog.findMany({ where: { organizationId: owner.workspace } });
   expect(logs.some(log => log.action.startsWith('variable.saved:'))).toBe(true);
   expect(JSON.stringify(logs)).not.toContain(value);
+});
+
+test('links one session via OAuth and enforces GitHub ownership independently of workspace access', async () => {
+  jest.replaceProperty(process, 'env', { ...process.env, GITHUB_ACCOUNT_REQUIRED: 'true', GITHUB_CLIENT_ID: 'test', GITHUB_CLIENT_SECRET: 'fixture' });
+  const mock = jest.spyOn(global, 'fetch');
+  const repo = { owner: 'octocat', name: 'Hello-World' };
+  const id = Date.now();
+  const metadata = { private: false, owner: { id }, full_name: 'octocat/Hello-World' };
+  try {
+    await send('post', `${project}/branches`, repo).expect(403);
+    const start = await send('post', '/api/github/start', {}).expect(201);
+    const params = new URL(start.body.url).searchParams;
+    expect(params.get('code_challenge_method')).toBe('S256');
+    const callback = { state: params.get('state'), code: 'test-code' };
+    await send('post', '/api/github/callback', callback, outsider).expect(400);
+    mock.mockResolvedValueOnce(Response.json({ access_token: 'mock' })).mockResolvedValueOnce(Response.json({ id, login: 'octocat' }));
+    await send('post', '/api/github/callback', callback).expect(204);
+    await send('post', '/api/github/callback', callback).expect(400);
+    mock.mockResolvedValueOnce(Response.json([metadata, { ...metadata, owner: { id: 1 } }]));
+    await owner.client.get('/api/github/repositories').expect(200, { names: [metadata.full_name], more: false });
+    await outsider.client.get('/api/github/repositories').expect(409);
+    mock.mockResolvedValueOnce(Response.json({ ...metadata, owner: { id: 1 } }));
+    await send('put', `${project}/repository`, { ...repo, branch: 'main' }).expect(403);
+    mock.mockResolvedValueOnce(Response.json(metadata)).mockResolvedValueOnce(Response.json([{ name: 'main' }]));
+    await send('post', `${project}/branches`, repo).expect(200);
+    mock.mockResolvedValueOnce(Response.json(metadata)).mockResolvedValueOnce(Response.json([{ name: 'main' }]));
+    await send('put', `${project}/repository`, { ...repo, branch: 'main' }).expect(200);
+    mock.mockResolvedValueOnce(Response.json({ ...metadata, owner: { id: 1 } }));
+    await send('post', `${environment}/deployments`, { runtime: 'vite' }).expect(403);
+    await send('delete', `${project}/repository`).expect(204);
+    await send('delete', '/api/github').expect(204);
+    await send('post', `${project}/branches`, repo).expect(403);
+  } finally { jest.restoreAllMocks(); }
 });
 
 test('pins a deployment, isolates its snapshot, blocks duplicates and cancels queued work', async () => {

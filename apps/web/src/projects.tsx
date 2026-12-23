@@ -9,6 +9,7 @@ type Environment = Settings & { id: string; name: string; pushRuntime: string | 
 type Repository = { owner: string; name: string; branch: string };
 export type Project = { id: string; name: string; repository: Repository | null; environments: Environment[] };
 type Props = {
+  linkedMode: boolean; login?: string | null;
   projects: Project[]; role: string; base: string; busy: boolean;
   perform: (action: () => Promise<void>) => Promise<void>;
   update: (projects: Project[]) => void;
@@ -25,7 +26,7 @@ function NameForm({ label, initial, save }: { label: string; initial?: string; s
   </form>;
 }
 
-export function Projects({ projects, role, base, busy, perform, update }: Props) {
+export function Projects({ projects, role, base, busy, perform, update, linkedMode, login }: Props) {
   const [selected, select] = useState('');
   const [creating, create] = useState(false);
   const [environmentId, setEnvironmentId] = useState('');
@@ -62,8 +63,8 @@ export function Projects({ projects, role, base, busy, perform, update }: Props)
       <div className="row"><h2>{project.name}</h2>{canEdit && <button onClick={() => rename(!renaming)}>{renaming ? 'Cancel' : 'Rename'}</button>}</div>
       {renaming && <NameForm label="Save name" initial={project.name} save={name => change('PATCH', path, { name }, () => rename(false))} />}
       <div className="panels" key={project.id}>
-        <Source repository={project.repository} path={path} {...{ change, perform, canEdit, owner }} />
-        <Environments environments={project.environments} selected={environmentId} select={setEnvironmentId} connected={!!project.repository} path={`${path}/environments`} {...{ change, canEdit, owner }} />
+        <Source repository={project.repository} path={path} {...{ change, perform, canEdit, owner, linkedMode, login }} />
+        <Environments environments={project.environments} selected={environmentId} select={setEnvironmentId} connected={!!project.repository && (!linkedMode || !!login)} path={`${path}/environments`} {...{ change, canEdit, owner, linkedMode }} />
       </div>
       {owner && <button className="danger" onClick={() => {
         if (confirm(`Delete ${project.name} and all its environments and variables permanently?`)) {
@@ -75,9 +76,16 @@ export function Projects({ projects, role, base, busy, perform, update }: Props)
   </fieldset>;
 }
 
-type Panel = { path: string; change: Change; canEdit: boolean; owner: boolean };
+type Panel = { path: string; change: Change; canEdit: boolean; owner: boolean; linkedMode: boolean };
 
-function Source({ repository, path, change, perform, canEdit, owner }: Panel & { repository: Repository | null; perform: Props['perform'] }) {
+function Source({ repository, path, change, perform, canEdit, owner, linkedMode, login }: Panel & { repository: Repository | null; perform: Props['perform']; login?: string | null }) {
+  const [repos, setRepos] = useState<{ names: string[]; more: boolean; page: number }>();
+  function browse(page: number) {
+    void perform(async () => {
+      setRepos({ ...await api(`github/repositories?page=${page}`), page });
+      setSource(''); setList(undefined);
+    });
+  }
   const [source, setSource] = useState(repository ? `${repository.owner}/${repository.name}` : '');
   const [list, setList] = useState<{ branches: string[]; page: number; more: boolean }>();
   const [branch, setBranch] = useState('');
@@ -92,7 +100,17 @@ function Source({ repository, path, change, perform, canEdit, owner }: Panel & {
   return <div className="panel">
     <h3><GitBranch size={20} />GitHub repository</h3>
     <p>{repository ? `${repository.owner}/${repository.name} / ${repository.branch}` : 'Connect a public GitHub repository.'}</p>
-    {canEdit && <form onSubmit={event => { event.preventDefault(); load(1); }}>
+    {canEdit && linkedMode && (login ? <>
+      <div className="row"><button onClick={() => browse(1)}>Browse @{login} repositories</button>
+        {repos && repos.page > 1 && <button onClick={() => browse(repos.page - 1)}>Previous repositories</button>}
+        {repos?.more && <button onClick={() => browse(repos.page + 1)}>More repositories</button>}</div>
+      {repos && <><label htmlFor="owned">Your public repositories</label>
+        <select id="owned" value={source} onChange={event => { setSource(event.target.value); setList(undefined); }}>
+          <option value="">{repos.names.length ? 'Select a repository' : 'No repositories found'}</option>
+          {repos.names.map(repo => <option key={repo}>{repo}</option>)}
+        </select><button disabled={!source} onClick={() => load(1)}>Load branches</button></>}
+    </> : <p>Connect GitHub to choose one of your public repositories.</p>)}
+    {canEdit && !linkedMode && <form onSubmit={event => { event.preventDefault(); load(1); }}>
       <label htmlFor="repo">Repository URL or owner/name</label>
       <input id="repo" value={source} required pattern="(https://github\.com/)?[a-zA-Z0-9\-]+/[a-zA-Z0-9_.\-]+/?" placeholder="octocat/Hello-World" onChange={event => { setSource(event.target.value); setList(undefined); }} />
       <button className="solid">Load branches</button>
@@ -111,7 +129,7 @@ function Source({ repository, path, change, perform, canEdit, owner }: Panel & {
   </div>;
 }
 
-function Environments({ environments, path, change, canEdit, owner, connected, selected, select }: Panel & {
+function Environments({ environments, path, change, canEdit, owner, connected, selected, select, linkedMode }: Panel & {
   environments: Environment[]; connected: boolean; selected: string; select: (id: string) => void;
 }) {
   const [adding, add] = useState(false);
@@ -135,7 +153,7 @@ function Environments({ environments, path, change, canEdit, owner, connected, s
         {environments.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
       </select>
       {canEdit && <Hosting key={current.id} settings={current} save={value => change('PUT', `${target}/hosting`, value)} />}
-      {connected && <>
+      {connected && !linkedMode && <>
         <label htmlFor="push-runtime">Deploy on GitHub push</label>
         <select id="push-runtime" disabled={!canEdit} value={current.pushRuntime ?? 'off'}
           onChange={event => change('PUT', `${target}/deployments/push`, { runtime: event.target.value })}>
