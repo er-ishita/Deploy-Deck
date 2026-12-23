@@ -1,10 +1,24 @@
 # DeployDeck
 
-Deploy public GitHub repositories to your own Docker host. The dashboard lets you manage environments, follow build logs, check app health and roll back to a previous release.
+DeployDeck is a self-hosted dashboard for deploying public GitHub repositories to Docker.
 
 **Stack:** React, TypeScript, Vite, NestJS, PostgreSQL, Prisma, Redis, BullMQ, Docker and Nginx.
 
-[Setup](#local-development) / [Deploy an app](#deploy-an-app) / [GitHub accounts](#github-accounts)
+## Index
+
+- [Features](#features)
+- [Local development](#local-development)
+- [Deploy an app](#deploy-an-app)
+- [GitHub accounts](#github-accounts)
+- [Project structure](#project-structure)
+
+## Features
+
+- Connect a GitHub repository and choose a branch.
+- Manage encrypted variables separately for development, staging and production.
+- Detect the runtime and build an approved commit in Docker.
+- Follow build and runtime logs, health checks, CPU and memory usage.
+- Roll back to a previously healthy release.
 
 ## Local development
 
@@ -44,3 +58,23 @@ For a first test, use a standalone `index.html` at the repository root. If your 
 By default, you enter public repositories manually. To restrict users to their own public repositories, [register a GitHub OAuth app](https://github.com/settings/applications/new) with callback URL `http://localhost:5186/github/callback`.
 
 Set `GITHUB_ACCOUNT_REQUIRED=true`, `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` in `.env`. Restart the API and click **Connect GitHub**. Each commit still needs operator approval.
+
+## Project structure
+
+```text
+Deploy-Deck/
+├── apps/
+│   ├── api/src/
+│   │   ├── github-account.ts   # GitHub OAuth and account linking
+│   │   ├── deployments.ts      # Deployment requests and rollbacks
+│   │   ├── worker.ts           # Job processing and health checks
+│   │   └── runner.ts           # Source approval, builds and containers
+│   └── web/src/
+│       ├── main.tsx            # Sign-in and workspace dashboard
+│       ├── projects.tsx        # Repositories and environments
+│       └── deployments.tsx     # Release history, logs and controls
+├── prisma/schema.prisma        # Database models and relationships
+├── compose.yaml                # Local PostgreSQL, Redis and Nginx services
+├── nginx.conf                  # Routes release URLs to containers
+└── .github/workflows/verify.yml # CI checks for pushes and pull requests
+```
